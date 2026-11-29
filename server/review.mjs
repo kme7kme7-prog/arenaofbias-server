@@ -31,7 +31,7 @@ const slice = (rows, page, pageSize) => rows.slice((page - 1) * pageSize, page *
 const time = row => row.createdAt == null ? Date.parse(row.addedAt ?? row.date ?? '') || 0 : Number(row.createdAt) || Date.parse(row.createdAt) || 0;
 const titleSort = (a, b) => a.title.localeCompare(b.title, 'zh-CN', { numeric: true });
 const roleNames = { admin: '高级管理员', moderator: '普通管理员' };
-const categoryNames = { 文学: '写作 Writing', 推理: '推理 Reasoning', 静态网页: '设计 Design', 建模: '三维 3D' };
+const categoryNames = { 文学: '写作 Writing', 推理: '推理 Reasoning', 静态网页: '设计 Design', 建模: '三维 3D', 游戏: '游戏 Games' };
 const domainNames = { 数学: 'Mathematics', 物理: 'Physics', 化学: 'Chemistry', 生物: 'Biology', 天文: 'Astronomy', 计算机技术: 'Computing', 工程技术: 'Engineering', 医学健康: 'Health & medicine', 地理环境: 'Geography & environment',
   文学艺术: 'Literature & arts', 哲学: 'Philosophy', 历史文化: 'History & culture', 教育学习: 'Education & learning', 经济金融: 'Economics & finance', 商业管理: 'Business & management', 法律政务: 'Law & government', 社会生活: 'Society',
   建筑: 'Architecture', 自然景观: 'Nature & landscapes', 交通与机械: 'Transport & machinery', 产品与品牌: 'Products & brands', 游戏娱乐: 'Games & entertainment', 生活服务: 'Everyday services', 餐饮美食: 'Food & dining', 旅游出行: 'Travel', 运动体育: 'Sports' };

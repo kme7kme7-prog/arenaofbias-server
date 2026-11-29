@@ -1,3 +1,8 @@
+## 2026-11-29 · 游戏题目分类（已授权提交、推送并上线）
+
+- `CATEGORIES` 加入「游戏」，格式与静态网页、建模相同（static / vite），进入盲评与排行榜；未加入 v3 综合权重。新增精选分区 `game` 的只增迁移 v63，后台类型下拉和审核导出同步。
+- check 226/0，test 727/736，9 项失败为本机既有的批量投稿 CLI 路径问题（未改动的 main 同样失败）。本节写于提交前，部署结果以服务器 `/root/aob-game-category-20261129/` 回执和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-11-29-game-category-wsnxxxs.md)
+
 ## 2026-11-26 · 引导试运行后端区、1:2:1:2 后端榜与设计区 PDF 合并解析（PR 待部署）
 
 - 新增 `server/backend-benchmark.mjs` 与 `GET /api/leaderboard/backend`：为引导试运行目录接入 AGB-Bench v4.1 四个闭卷后端基准套件（`agb-v41-ez` / `hd` / `in` / `at`，含编程语言标注与 `1:2:1:2` 权重系数），并在合成总榜返回 18 个完整 4 卷模型与 2 个缺卷参考条目（含不可靠条目标记与每卷耗时注记）。仅在 `?guided=1` 与引导接口返回，非引导 `/api/catalog` 与 `/api/bootstrap` 严格隔离；拒绝手动新建 `后端` 题目，仅允许 `PUT /api/admin/tasks/:id/solve-status` 管理其解决状态，严禁泄露内部题面代码库或具体子题名。

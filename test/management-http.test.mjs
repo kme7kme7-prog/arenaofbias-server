@@ -380,7 +380,7 @@ test('curated summary DTOs match the legacy projection for hidden/deleted/AI/are
       return Boolean(task && !isAiJudgedTask(task) && !task.tags?.includes('arena-only') && new Set(platform.library.eligible(id).map(entityKey)).size >= 2);
     };
     const settings = platform.db.prepare('SELECT counting_started_at,revision FROM curated_settings WHERE id=1').get();
-    const sectionCategories = { 'web-design': '静态网页', 'three-dimensional': '建模', language: '文学', music: '音乐' };
+    const sectionCategories = { 'web-design': '静态网页', 'three-dimensional': '建模', language: '文学', music: '音乐', game: '游戏' };
     const reference = adminView => ({ countingStartedAt: new Date(settings.counting_started_at).toISOString(), revision: settings.revision, includesStaffHistory: true,
       sections: sections.map(section => {
         const inSection = selected.filter(q => q.section_id === section.id);

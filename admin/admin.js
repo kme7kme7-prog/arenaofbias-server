@@ -465,7 +465,7 @@ function systemWorksView() {
     </section>`;
 }
 
-const QUESTION_TYPES = { 文学: '写作', 推理: '推理', 静态网页: '设计', 建模: '三维' };
+const QUESTION_TYPES = { 文学: '写作', 推理: '推理', 静态网页: '设计', 建模: '三维', 游戏: '游戏' };
 const MAX_DOMAINS = 2;
 function questionTypeField(category = '静态网页') {
   return `<label class="field"><span class="field-label">题目类型</span><select class="input" name="category" required>${Object.entries(QUESTION_TYPES).map(([value, label]) => `<option value="${value}"${value === category ? ' selected' : ''}>${label}</option>`).join('')}</select></label>`;

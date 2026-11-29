@@ -841,7 +841,7 @@ COS 镜像默认关闭，只有运维在已建成每次读取均验权的 CDN �
 
 **`GET /api/questions/eligibility`**：需登录，返回 `{eligibility:{allowed,level,requiredLevel:1,reason?}}`，session/bootstrap 的 me.questionEligibility 相同。Lv1+ allowed=true，Lv0 reason=level_required；替代旧100票/10作品门槛，无附示例绕过。POST /api/questions、/api/drafts、/api/works 新建统一要求 Lv1，Lv0 403/level_required（requiredLevel/currentLevel）；投稿仍须绑邮箱。旧投稿查看、编辑、撤回及草稿管理、评论和贴纸不因等级回退被禁止，保留各自原权限及邮箱规则。
 
-**`POST /api/questions`**：登录并绑定邮箱，write 限流，请求体上限 6 MB。`title` / `summary` / `prompt` 必填，长度上限 70 / 400 / 20000 字；提示词仅去首尾空白。`category` 为文学 / 静态网页 / 建模；`domains` 有值时为词表内 1–2 项；`templates` 文学固定 text，其他分类为 static / vite 的非空子集；可选 tags 沿用既有规则。
+**`POST /api/questions`**：登录并绑定邮箱，write 限流，请求体上限 6 MB。`title` / `summary` / `prompt` 必填，长度上限 70 / 400 / 20000 字；提示词仅去首尾空白。`category` 为文学 / 推理 / 静态网页 / 建模 / 游戏 / 音乐（游戏与静态网页、建模一样接受 static / vite，进入盲评和排行榜）；`domains` 有值时为词表内 1–2 项；`templates` 文学固定 text，其他分类为 static / vite 的非空子集；可选 tags 沿用既有规则。
 
 可选 `references: [{id, name, caption}]` 与 `referenceCredit`。参考图最多 8 张，数组顺序就是交给模型的顺序；图片须为本人尚未过期且未绑定其他题目的上传。name 匹配 `^\d{2}-[\p{L}\p{N}-]+\.(jpg|png|webp)$`（Unicode），扩展名须与实际类型一致；id 和 name 均不可重复。说明最多 40 字，来源最多 80 字。带示例作品时在同一事务绑定参考图，失败保留临时上传。
 

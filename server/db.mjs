@@ -922,6 +922,13 @@ const MIGRATIONS = [
   (db) => {
     db.exec("UPDATE task_subcategories SET subcategory = 'PDF' WHERE subcategory IN ('Word', 'PPT', 'Excel');");
   },
+  // v63: the game category gets its curated section, after the existing ones.
+  (db) => {
+    const now = Date.now();
+    const added = db.prepare('INSERT OR IGNORE INTO curated_sections (id,name,sort_order,created_at,updated_at,updated_by) VALUES (?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM curated_sections),?,?,NULL)')
+      .run('game', '游戏', now, now).changes;
+    if (added) db.prepare('UPDATE curated_settings SET revision=revision+1,updated_at=? WHERE id=1').run(now);
+  },
 ];
 
 // Exported so tests can build databases at an intermediate schema version.

@@ -31,8 +31,8 @@ test('AGB-Bench v4.1 data validates weights, vendors, sorting, and hides interna
   assert.deepEqual(board.weights, { EZ: 1, HD: 2, IN: 1, AT: 2 });
   assert.equal(board.tier, null);
   assert.equal(board.tiers.length, 4);
-  assert.equal(board.rows.length, 18);
-  assert.equal(board.partialRows.length, 2);
+  assert.equal(board.rows.length, 28);
+  assert.equal(board.partialRows.length, 1);
 
   for (const row of [...board.rows, ...board.partialRows]) {
     assert.equal(weightedTotal600(row), row.total600);
@@ -48,17 +48,27 @@ test('AGB-Bench v4.1 data validates weights, vendors, sorting, and hides interna
   assert.equal(byName('DeepSeek V4.1 Flash 1017').vendor, 'DeepSeek');
   assert.equal(byName('Grok 4.7').vendor, 'xAI');
   assert.equal(byName('MiniMax M3.1 Flash', 'XHigh').vendor, 'MiniMax');
-  assert.deepEqual(board.partialRows.map((r) => r.name), ['Qwen3.8 Flash', 'GLM 5.4']);
+  assert.deepEqual(board.partialRows.map((r) => r.name), ['GLM 5.4']);
+  // 2026-11-29 refresh: Qwen3.8 Flash finished HD and joined the composite; nine more runs were added.
+  assert.equal(byName('Qwen3.8 Flash').complete, true);
+  assert.equal(byName('Qwen3.8 Flash').total600, 358.46);
+  assert.equal(board.rows.find((r) => r.name === 'Gemini 4 Neon' && r.effort === 'XHigh').total600, 543.46);
+  assert.equal(board.rows.find((r) => r.name === 'Claude Fable 5.2').total600, 529.55);
+  assert.equal(byName('Claude Haiku 5.5').vendor, 'Anthropic');
+  assert.equal(byName('GPT-5.6 Luna').total600, 162.29);
+  assert.deepEqual(board.rows.slice(0, 4).map((r) => r.total600), [556.25, 543.46, 529.99, 529.55]);
+  assert.ok(board.rows.every((row, i) => i === 0 || board.rows[i - 1].total600 >= row.total600));
+  assert.equal(board.rows.filter((r) => r.unreliable).length, 3);
 
   // Verify tier filtering (case-insensitive) and invalid tier rejection.
   const hd = backendLeaderboard('hd');
   assert.equal(hd.tier, 'HD');
-  assert.equal(hd.rows.length, 18);
+  assert.equal(hd.rows.length, 28);
   assert.deepEqual(hd.partialRows, []);
   assert.ok(hd.rows.every((row, i) => i === 0 || hd.rows[i - 1].score >= row.score));
-  assert.equal(backendLeaderboard('at').rows.length, 20);
-  assert.equal(backendLeaderboard('ez').rows.length, 19);
-  assert.equal(backendLeaderboard('in').rows.length, 19);
+  assert.equal(backendLeaderboard('at').rows.length, 29);
+  assert.equal(backendLeaderboard('ez').rows.length, 28);
+  assert.equal(backendLeaderboard('in').rows.length, 28);
   assert.throws(() => backendLeaderboard('invalid'), { status: 400, code: 'invalid_query' });
 
   // Verify 4 backend questions shape & zero forbidden internal benchmark names.
@@ -130,13 +140,13 @@ test('backend endpoints, guided catalog visibility, solve-status toggle, and man
   // Public backend leaderboard endpoint
   const overall = await call('/api/leaderboard/backend');
   assert.equal(overall.status, 200);
-  assert.equal(overall.data.rows.length, 18);
-  assert.equal(overall.data.partialRows.length, 2);
+  assert.equal(overall.data.rows.length, 28);
+  assert.equal(overall.data.partialRows.length, 1);
 
   const tierIn = await call('/api/leaderboard/backend?tier=in');
   assert.equal(tierIn.status, 200);
   assert.equal(tierIn.data.tier, 'IN');
-  assert.equal(tierIn.data.rows.length, 19);
+  assert.equal(tierIn.data.rows.length, 28);
 
   const badTier = await call('/api/leaderboard/backend?tier=nope');
   assert.equal(badTier.status, 400);

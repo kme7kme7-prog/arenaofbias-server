@@ -1,3 +1,9 @@
+## 2026-11-29 · 后端榜单数据更新：新增 9 组成绩，Qwen3.8 Flash 补全 HD 卷（PR #36 追加提交）
+
+- 按用户新给的总表更新 `server/backend-benchmark.mjs`：新增 Gemini 4 Neon XHigh、Claude Fable 5.2、GPT-6 Astra、GPT-6.1 Sol、GPT-5.6 Sol、GPT-6 Sol、Claude Haiku 5.5、GPT-6 Luna、GPT-5.6 Luna 共 9 组成绩；Qwen3.8 Flash 补测 HD 卷（61.23）后转入合成总榜。合成总榜现为 28 个完整 4 卷条目加 1 个仅测 AT 的参考条目（GLM 5.4 Low），不可靠标记条目仍为 3 个；EZ/HD/IN 三张分卷榜各 28 行，AT 榜 29 行；榜首仍是 Claude Opus 5.6 灰测（556.25），第二至四名为 Gemini 4 Neon XHigh（543.46）、Gemini 4 Neon High（529.99）、Claude Fable 5.2（529.55）。
+- 分数与 BRS 已与 `ag-backend-v4-work/live-runs/*/summary/leaderboard.json` 的机器判分逐项核对，29 条中 26 条完全一致，其余 3 条为既有的 V3 转算两行和无汇总的 GLM 5.4 Low。总表中 GPT-5.6 Luna 的 EZ/HD BRS 为空，按机器判分填 100%；其 HD 备注原文含题目内部名，已改写为「核心引擎未改动」，保持不泄露内部题目名。榜单更新日期改为 2026-11-29。
+- `test/backend-benchmark.test.mjs` 按新行数更新并新增排序、新增条目与 Qwen 补全的断言；`npm run check` 224/0，三个相关测试文件 15/15。无迁移、无前端改动（前端 PR #15 已合并，榜单数据全部来自本接口）。[本轮归档追加了勘误](docs/archive/2026-11-26-guided-backend-and-pdf-atmeplz.md)
+
 ## 2026-11-26 · 引导试运行后端区、1:2:1:2 后端榜与设计区 PDF 合并解析（PR 待部署）
 
 - 新增 `server/backend-benchmark.mjs` 与 `GET /api/leaderboard/backend`：为引导试运行目录接入 AGB-Bench v4.1 四个闭卷后端基准套件（`agb-v41-ez` / `hd` / `in` / `at`，含编程语言标注与 `1:2:1:2` 权重系数），并在合成总榜返回 18 个完整 4 卷模型与 2 个缺卷参考条目（含不可靠条目标记与每卷耗时注记）。仅在 `?guided=1` 与引导接口返回，非引导 `/api/catalog` 与 `/api/bootstrap` 严格隔离；拒绝手动新建 `后端` 题目，仅允许 `PUT /api/admin/tasks/:id/solve-status` 管理其解决状态，严禁泄露内部题面代码库或具体子题名。

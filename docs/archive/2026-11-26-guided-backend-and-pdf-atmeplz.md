@@ -36,3 +36,8 @@
 ## 下一步建议
 
 - 审阅并合并 PR 后，配合前端 `feat/guided-backend-leaderboard-pdf` PR 同步上线至共享后端与 `guided-trial`。
+
+## 勘误（2026-11-29）
+
+- 上文「18 个完整 4 卷成绩与 2 个缺卷参考条目」是 2026-11-26 的数据。2026-11-29 按用户新给的总表更新为 28 个完整条目加 1 个仅测 AT 的参考条目（新增 Gemini 4 Neon XHigh、Claude Fable 5.2、GPT-6 Astra、GPT-6.1 Sol、GPT-5.6 Sol、GPT-6 Sol、Claude Haiku 5.5、GPT-6 Luna、GPT-5.6 Luna，Qwen3.8 Flash 补全 HD 卷）。榜首 556.25 不变。详见 `HANDOFF.md` 同日条目。
+- 更新依据：用户总表截图，以及 `ag-backend-v4-work/live-runs/*/summary/leaderboard.json` 的机器判分（29 条中 26 条分数和 BRS 完全一致，其余 3 条为既有的转算行和无汇总的 GLM 5.4 Low）。总表备注里含题目内部名的一条已改写，不进入接口。

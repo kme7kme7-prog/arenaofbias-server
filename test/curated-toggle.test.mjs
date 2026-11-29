@@ -45,7 +45,7 @@ async function fixture(t) {
     finally { if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } await platform?.close(); rmSync(root, { recursive: true, force: true }); }
   });
   mkdirSync(dist); mkdirSync(dataDir); schema60(join(dataDir, 'platform.db')).close();
-  const tasks = [['page', '静态网页', 2], ['tower', '建模', 2], ['poem', '文学', 2], ['song', '音乐', 2],
+  const tasks = [['page', '静态网页', 2], ['tower', '建模', 2], ['poem', '文学', 2], ['song', '音乐', 2], ['quest', '游戏', 2],
     ['sparse', '静态网页', 1], ['empty', '文学', 0], ['ai', '推理', 2], ['hidden', '建模', 2], ['existing-web', '静态网页', 2], ['existing-3d', '建模', 2]]
     .map(([id, category, count]) => ({ id, title: id, summary: 'Synthetic', prompt: 'Build', category, domains: ['文学艺术'], tags: id === 'hidden' ? ['arena-only'] : [],
       results: ['a', 'b'].slice(0, count).map(model => {
@@ -81,13 +81,16 @@ test('v60 to v61 only adds missing sections; repeated migration preserves all 38
     const before = state(db), votes = ballots(db); db.close(); db = openDatabase(file);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, MIGRATIONS.length);
     const after = state(db), settings = after.curated_settings[0];
-    assert.equal(settings.revision, 17 + Number(existing.length < 2));
+    // v61 adds whichever of language and music is missing; v63 always adds the game section here.
+    assert.equal(settings.revision, 17 + Number(existing.length < 2) + 1);
     for (const key of ['counting_started_at', 'updated_by']) assert.equal(settings[key], before.curated_settings[0][key]);
     assert.deepEqual(after.curated_questions, before.curated_questions); assert.deepEqual(after.audit, before.audit); assert.deepEqual(ballots(db), votes);
     for (const section of before.curated_sections) assert.deepEqual(after.curated_sections.find(row => row.id === section.id), section);
-    assert.equal(after.curated_sections.length, 4);
-    for (const id of ['language', 'music']) assert.equal(after.curated_questions.filter(row => row.section_id === id).length, 0);
-    if (existing.length === 2) assert.deepEqual(after, before);
+    assert.equal(after.curated_sections.length, 5);
+    for (const id of ['language', 'music', 'game']) assert.equal(after.curated_questions.filter(row => row.section_id === id).length, 0);
+    assert.deepEqual(after.curated_sections.filter(row => !before.curated_sections.some(old => old.id === row.id)).map(row => row.id).sort(),
+      ['game', 'language', 'music'].filter(id => !existing.includes(id)));
+    assert.equal(after.curated_sections.find(row => row.id === 'game').name, '游戏');
     db.close(); db = openDatabase(file); assert.deepEqual(state(db), after);
     db.exec('PRAGMA user_version=60'); db.close(); db = openDatabase(file);
     assert.deepEqual(state(db), after, 'INSERT OR IGNORE replay does not bump revision or overwrite metadata'); assert.deepEqual(ballots(db), votes);
@@ -108,9 +111,9 @@ test('method requires staff, strict booleans and integer revisions; rejected req
   assert.deepEqual(state(db), before);
 });
 
-test('four public categories map to fixed sections; music and insufficient works stay off boards', async t => {
+test('five public categories map to fixed sections; music and insufficient works stay off boards', async t => {
   const { platform, db, curated, set, original } = await fixture(t);
-  for (const [id, section, available] of [['page', 'web-design', true], ['tower', 'three-dimensional', true], ['poem', 'language', true],
+  for (const [id, section, available] of [['page', 'web-design', true], ['tower', 'three-dimensional', true], ['poem', 'language', true], ['quest', 'game', true],
     ['song', 'music', false], ['sparse', 'web-design', false], ['empty', 'language', false]]) {
     const revision = curated.revision(); assert.deepEqual(set(id, true, id === 'tower' ? actors.admin : actors.moderator), { taskId: id, selected: true, sectionId: section, revision: revision + 1 });
     assert.ok(curated.selection() instanceof Map); assert.equal(curated.selection().get(id), section); assert.equal(curated.contains(id), available);

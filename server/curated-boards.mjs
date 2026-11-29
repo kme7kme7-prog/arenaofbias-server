@@ -6,7 +6,7 @@ import { isSenior, isStaff } from './roles.mjs';
 import { entityKey } from './catalog.mjs';
 export { CURATED_BOARDS } from './curated-seed.mjs'; // Migration seed / legacy consumers only.
 
-const SECTION_CATEGORIES = { 'web-design': '静态网页', 'three-dimensional': '建模', language: '文学', music: '音乐' };
+const SECTION_CATEGORIES = { 'web-design': '静态网页', 'three-dimensional': '建模', language: '文学', music: '音乐', game: '游戏' };
 
 export function createCurated({ db, catalog, library, questions }) {
   const settings = () => db.prepare('SELECT * FROM curated_settings WHERE id=1').get();

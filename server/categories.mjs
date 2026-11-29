@@ -1,7 +1,8 @@
 // Categories decide the formats a question can accept.
 import { fail } from './http.mjs';
 
-export const CATEGORIES = ['文学', '推理', '静态网页', '建模', '音乐'];
+// 游戏 takes one HTML page like 静态网页 and 建模, and is judged by blind vote.
+export const CATEGORIES = ['文学', '推理', '静态网页', '建模', '游戏', '音乐'];
 export const BACKEND_CATEGORY = '后端';
 export const TEXT_CATEGORIES = new Set(['文学', '推理']);
 export const AUDIO_CATEGORIES = new Set(['音乐']);

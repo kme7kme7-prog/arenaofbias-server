@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir as osTmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import test from 'node:test';
@@ -11,6 +11,9 @@ import { planDigest } from '../server/batch-plan.mjs';
 import { limits } from '../server/config.mjs';
 import { inspectUpload } from '../server/inspect.mjs';
 import { isBlockedAddress, resolvePublic } from '../server/egress.mjs';
+
+// macOS puts tmpdir behind a symlink (/var -> /private/var); the batch tool only accepts real paths.
+const tmpdir = () => realpathSync(osTmpdir());
 
 const html = '<!doctype html><html><head><title>台灯</title></head><body><h1>台灯</h1></body></html>';
 

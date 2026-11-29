@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir as osTmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { authCommand, planCommand, readLocalState, statusCommand, cancelCommand } from '../tools/batch-upload/aob-batch.mjs';
@@ -16,6 +16,9 @@ import { apiRequest } from '../tools/batch-upload/http.mjs';
 import { planDigest as serverPlanDigest } from '../server/batch-plan.mjs';
 import { batchConfig, limits } from '../server/config.mjs';
 import { readTree } from '../tools/batch-upload/walk.mjs';
+
+// macOS puts tmpdir behind a symlink (/var -> /private/var); the batch tool only accepts real paths.
+const tmpdir = () => realpathSync(osTmpdir());
 
 const cli = join(process.cwd(), 'tools/batch-upload/aob-batch.mjs');
 const offlineCatalog = () => ({ questions: [{ id: 'one', title: 'One', promptVariants: [] }] });

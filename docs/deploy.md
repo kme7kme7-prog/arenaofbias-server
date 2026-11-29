@@ -334,6 +334,8 @@ printf '%s\n' "$target_sha" > "$live/.server-version"
 
 优先从数据仓的不可变发布包安装。`datapack.json.commit` 须为本次目标产物 SHA；安装完成后先检查目录，再激活。
 
+**生产现状（2026-11-29 核对）：** 生产 `.datapack/current` 自 10-13 起一直是本地构建包（`*-local`）。其中 998 个文本文件是 CRLF 换行，数据仓和 CI 正式包是 LF。作品指纹按入口文件的原始字节计算（`server/catalog.mjs`），换成正式包会改变 338 件策展作品的指纹，影响对局、资格票和票数归属。换行以哪边为准定下来之前，不要对生产执行 `fetch:datapack`、`activate:datapack` 或 `scripts/datapack-sync.sh`。模型登记继续用本地覆盖包，并把同样的登记补进数据仓 main。
+
 ```bash
 cd "$live"
 npm run fetch:datapack
@@ -371,7 +373,7 @@ journalctl -u arenaofbias-server -n 100 --no-pager
 curl -fsS http://127.0.0.1:5273/api/bootstrap
 ```
 
-检查 JSON 的 `serverVersion` 等于目标代码 SHA，`datapack` 等于目标产物 SHA，并核对 `catalogDigest`、作品数和关键登录/榜单接口。代码部署目录没有 `.git`，所以 `.server-version` 是 `serverVersion` 的依据。若从旧会话 Cookie 升级到 `COOKIE_SECURE=1` 下的 `__Host-sp_session`，会让现有用户登出一次。若本轮含数据库迁移，重启时自动执行追加迁移，部署前须另核对迁移版本；数据库不能靠切回旧代码自动降级。
+检查 JSON 的 `serverVersion` 等于目标代码 SHA，`datapack` 等于目标产物 SHA，并核对 `catalogDigest`、作品数和关键登录/榜单接口。代码部署目录没有 `.git`，所以 `.server-version` 是 `serverVersion` 的依据。但生产 drop-in `zz-fixed-content-origin.conf` 里另有 `SERVER_VERSION`，它会覆盖版本文件；部署时先备份该文件，只把这一行改成目标完整 SHA，再执行上面的 `daemon-reload` 和重启。若从旧会话 Cookie 升级到 `COOKIE_SECURE=1` 下的 `__Host-sp_session`，会让现有用户登出一次。若本轮含数据库迁移，重启时自动执行追加迁移，部署前须另核对迁移版本；数据库不能靠切回旧代码自动降级。
 
 题目参考图首次发布追加 v39：在生产一致性快照的独立副本上运行目标代码的 `openDatabase`，确认 `user_version=39`、`foreign_key_check` 无行、`integrity_check=ok`，并逐表核对所有旧列和旧行。v1–v38 不改；v39 只新增 `questions.reference_credit`、`reference_uploads` 及索引。正式切换前停服后再保存数据库快照，避免把演练后新增的业务写入漏掉。参考图需人工审核，未接入自动图片内容审核，图片校验不做完整像素解码。
 

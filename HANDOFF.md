@@ -1,3 +1,8 @@
+## 2026-12-04 · 盲评作品字节数泄露（已授权提交、推送并上线）
+
+- 公开作品列表不再带 `bytes`，作者和管理员仍有。盲评一侧页面等于原文件加固定 537 字节注入，而生产公开目录 97% 的投稿大小在本题内唯一，等于一张页面大小到模型的对照表。抽组与揭晓接口本身不含身份，未改。
+- 同分支 c6c1018 把生产手工部署的 `backend-benchmark.mjs`（Atmeplz 1ee31af）带入 main，按 main 部署不再回退后端榜。check 226/0、test 736/736。本节写于提交前，部署结果以服务器回执和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-12-04-blind-size-fingerprint-wsnxxxs.md)
+
 ## 2026-11-29 · 开发仓库补齐：数据包钉、本机测试、部署文档
 
 - `datapack.json` 从 10-11 的旧包 `c8758eb` 改钉到 `4c9f997`（数据仓 main 183c426 构建）。补录 Xing4.1-Preview、HungerG、SWE-2.1 后，该包注册表与生产逐条一致；但生产包有 998 个 CRLF 文件，换成正式包会改变 338 件策展作品的指纹，所以只改钉、不激活。`docs/deploy.md` 第 2 节写明这一现状，第 3 节补上 drop-in 中 `SERVER_VERSION` 的改法。

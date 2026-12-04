@@ -825,7 +825,8 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
         captures: Object.fromEntries(Object.entries(work.captures).map(([id, file]) => [id, `media/${work.id}/${file}`])),
         cover: work.cover ? `media/${work.id}/${work.cover}` : null,
         files: work.files,
-        bytes: work.bytes,
+        // A blind side serves the same bytes plus fixed tags, so an exact size would name its work.
+        ...(privileged ? { bytes: work.bytes } : {}),
         calibration: work.trial.calibration ?? null,
         ...(preview && !work.curated && this.canRead(work, viewer) ? readWorkPreview(dirs.media, work) : null),
         ...(privileged ? { checks: work.checks, trial: work.trial, sourceName: work.sourceName, root: work.root, entry: work.entry, reviewer: work.reviewerName } : {}),

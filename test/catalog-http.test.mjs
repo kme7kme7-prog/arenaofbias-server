@@ -159,8 +159,9 @@ test('catalog immediately follows question/work visibility, moderation, profiles
   await changed(value => {
     const work = value.works.find(item => item.id === id);
     assert.ok(work);
-    for (const key of ['mine', 'moderation', 'audience', 'arena', 'checks', 'trial', 'sourceName', 'root', 'entry', 'reviewer'])
+    for (const key of ['mine', 'moderation', 'audience', 'arena', 'bytes', 'checks', 'trial', 'sourceName', 'root', 'entry', 'reviewer'])
       assert.equal(Object.hasOwn(work, key), false, key);
+    assert.equal(work.files, 1);
   });
   const activity = await call('/api/activity', { who: 'member' });
   assert.equal(activity.status, 200);
@@ -172,6 +173,8 @@ test('catalog immediately follows question/work visibility, moderation, profiles
   const legacy = await call('/api/bootstrap', { who: 'member' });
   assert.equal(legacy.data.works.find(item => item.id === id).mine, true);
   assert.ok(legacy.data.works.find(item => item.id === id).checks);
+  assert.ok(legacy.data.works.find(item => item.id === id).bytes > 0, 'the owner still sees the size');
+  assert.ok((await call('/api/bootstrap', { who: 'admin' })).data.works.find(item => item.id === id).bytes > 0, 'staff still see the size');
   platform.db.prepare('UPDATE users SET nickname = ? WHERE id = ?').run('Display name', member.id);
   await changed(value => assert.equal(value.works.find(item => item.id === id).author.name, 'Display name'));
   const external = new DatabaseSync(join(root, 'data', 'platform.db'));

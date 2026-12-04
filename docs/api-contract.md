@@ -156,7 +156,7 @@ API 域静态 `/data.json`（含等价编码路径）仅管理员登录后返回
   "addedAt": "2026-09-27T08:00:00.000Z", "reviewedAt": null,
   "scene": "http://w<32hex>.localhost:5180/",
   "captures": { "first": "media/up-3f9k2m1x/first.jpg" },
-  "cover": "media/up-3f9k2m1x/cover.webp", "files": 12, "bytes": 183411
+  "cover": "media/up-3f9k2m1x/cover.webp", "files": 12
 }
 ```
 
@@ -174,7 +174,7 @@ API 域静态 `/data.json`（含等价编码路径）仅管理员登录后返回
 | `moderation` | 内容审核状态，作者视图裁剪自动拒绝理由，管理员视图保留完整结果 |
 | `arena` | 作者或管理员视图的服务端结论：in_pool / off / not_qualified / waiting；不再返回 curated 状态 |
 
-资源字段 `scene`、`captures`、`cover`、`files`、`bytes`、`checks`、`trial`、`sourceName`、`root`、`entry` 仅出现在后端托管文件的数据库作品上。`scene` 为完整 URL；出现的 `captures` / `cover` 一律按 API 根地址解析。`checks`、`trial`、`sourceName`、`root`、`entry`、`reviewer` 为作者或管理员特权字段。数据库作品的 `calibration` 从 `trial.calibration` 提取。
+资源字段 `scene`、`captures`、`cover`、`files`、`bytes`、`checks`、`trial`、`sourceName`、`root`、`entry` 仅出现在后端托管文件的数据库作品上。`scene` 为完整 URL；出现的 `captures` / `cover` 一律按 API 根地址解析。`bytes`、`checks`、`trial`、`sourceName`、`root`、`entry`、`reviewer` 为作者或管理员特权字段：盲评一侧的页面就是作品原文件加固定注入，公开精确字节数等于给出对照表。数据库作品的 `calibration` 从 `trial.calibration` 提取。
 
 数据包作品省略上述资源字段，前端按 `task/id` 取自己数据包中的资源，并以 bootstrap 列表决定哪些作品可以公开。覆盖后的业务字段、核验 `status` / `reason` 在公开与管理员接口中一致生效。数据包作品的展示模型可编辑，原始数据包模型身份仍保留用于计分；已有投票始终按冻结快照或显式更正计分。
 

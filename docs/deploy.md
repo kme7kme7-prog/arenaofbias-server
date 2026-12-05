@@ -667,7 +667,7 @@ bantime = 1d
 
 1. 创建两个无登录 shell 的系统用户和对应同名组：`arenaofbias` 的 HOME 为 `/var/lib/arenaofbias`，`aob-capture` 的 HOME 为 `/var/lib/aob-capture`。保留已有账号，不重建。
 2. 保持 `/opt/arenaofbias-capture/node_modules` 的既有 Playwright 运行时；把本次已合入 main 的 `scripts/capture-browser.mjs` 安装为 root 所有的 `/opt/arenaofbias-capture/capture-browser.mjs`。平台的 `node_modules` 仍指向相同运行时，客户端与服务端 Playwright 版本必须一致。Chrome 使用系统 `/opt/google/chrome`，不依赖 `/root` 缓存。
-3. 将 `deploy/systemd/arenaofbias-capture.service` 安装为 `/etc/systemd/system/arenaofbias-capture.service`。此服务绑定环回，开启 Chromium 系统沙盒，隐藏 `/www`、平台 drop-in 和平台 HOME；限制 1 GiB 内存（768 MiB开始回收）、1 CPU 和 256 tasks，CPU/IO权重10、Nice10让前台请求优先。2026-10-21 源站升 8 核后，生产另装 `deploy/systemd/arenaofbias-capture.service.d/` 的三个 drop-in，放宽到 2 GiB 开始回收、3 GiB 上限、600% CPU、权重100、Nice0。不要增加 `RestrictNamespaces` 或 `MemoryDenyWriteExecute`，Chrome 沙盒和 V8 需要相应能力。保留主机网络供受控 `route.fetch()` 读取作品和批准的 CDN。
+3. 将 `deploy/systemd/arenaofbias-capture.service` 安装为 `/etc/systemd/system/arenaofbias-capture.service`。此服务绑定环回，开启 Chromium 系统沙盒，隐藏 `/www`、平台 drop-in 和平台 HOME；限制 1 GiB 内存（只设 `MemoryMax`，不设 `MemoryHigh`：本机无 swap，`MemoryHigh` 回收不了 Chrome 的内存，只会把进程长期节流在 D 状态，既不触发 OOM 也不重启；超过 `MemoryMax` 时由内核 OOM 结束，`OOMPolicy=stop` 与 `Restart=on-failure` 自动拉起）、1 CPU 和 256 tasks，CPU/IO权重10、Nice10让前台请求优先。2026-10-21 源站升 8 核后，生产另装 `deploy/systemd/arenaofbias-capture.service.d/` 的 drop-in，放宽到 3 GiB 上限、600% CPU、权重100、Nice0；`50-memory.conf` 里 2 GiB 的 `MemoryHigh` 自 2026-12-05 起由 `80-no-memory-high.conf` 取消。不要增加 `RestrictNamespaces` 或 `MemoryDenyWriteExecute`，Chrome 沙盒和 V8 需要相应能力。保留主机网络供受控 `route.fetch()` 读取作品和批准的 CDN。
 4. `systemctl daemon-reload && systemctl enable --now arenaofbias-capture`。服务在发布 `/run/aob-capture/endpoint` 后才通知 ready；该文件为 `aob-capture:aob-capture 0640`，目录为 0750。端点含浏览器控制令牌，不打印、不写入日志或仓库，不公开控制端口。
 5. 停止平台后，把 `.data` 的所有者改为 `arenaofbias:arenaofbias`，根目录权限改为 0700；源码和 `.datapack` 仍由 root 持有、平台用户可读。将 `deploy/systemd/arenaofbias-server-hardening.conf` 安装到平台服务 drop-in 的 `hardening.conf`，保留现有 SMTP、审核、Turnstile 配置，daemon-reload 后启动平台。
 6. 配置 `CAPTURE_ENDPOINT_FILE=/run/aob-capture/endpoint` 时，平台只连接独立服务；连接失败转人工，不退回本地 Chrome。未配置此项时保留开发环境的本地截图路径；本地路径的 `CAPTURE_SANDBOX=1` 仍要求非 root 用户。
@@ -685,6 +685,7 @@ root 的备份 cron 与审核 SSH tunnel 保持独立。确认备份快照能读
 ### 7.3 截图沙盒与 Chrome 更新
 
 - 独立截图服务固定开启 Chromium 沙盒；用 `systemctl status arenaofbias-capture` 和实际 Chrome 进程核对。截图服务故障由 systemd 重启，平台保留五分钟重试冷却与人工审核路径，不自动降级为无沙盒执行。
+- 若 Chrome 大量处于 D 状态、负载高而 CPU 空闲、截图持续 `new_context` 超时，先看 `systemctl status arenaofbias-capture` 的内存与 `/sys/fs/cgroup/system.slice/arenaofbias-capture.service/memory.events`；`systemctl restart arenaofbias-capture` 即可恢复，平台在下一件截图时重读端点自动重连，无需重启平台。
 - `apt update && apt install --only-upgrade google-chrome-stable`；在 unattended-upgrades 的 `Origins-Pattern` 加入 Google 源，保持 Chrome 自动更新。
 
 ### 7.4 上线本轮代码前

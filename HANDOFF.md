@@ -1,3 +1,10 @@
+## 2026-12-05 · 截图服务取消 MemoryHigh（已授权提交、推送并上线）
+
+- 现象：12-04 19:47 起截图全部 `new_context` 超时，截图 Chrome 27 个线程长期处于 D 状态，负载约 28 而 CPU 空闲。19:43 后的新投稿均无截图：17 件 `capture_incomplete` 转人工，18 件管理员上传缺封面。11-25 至 12-01 出现过同样症状，当时靠重启截图服务恢复。
+- 原因：截图服务 cgroup 用量 2.28 GiB，超过 `50-memory.conf` 的 `MemoryHigh=2G`。本机无 swap，匿名内存回收不了，进程在 `mem_cgroup_handle_over_high` 被反复节流；用量又到不了 `MemoryMax=3G`，不触发 OOM，也不会被 systemd 重启。主要占用是常驻的 GPU 进程（SwiftShader，约 1 GiB）和一件 WebGL 作品的渲染进程（约 1 GiB）。
+- 处理：生产先装 `80-no-memory-high.conf`（`MemoryHigh=infinity`）并重启截图服务，D 线程归零，合成页面截图验证通过。仓库同步该 drop-in，基础 unit 删除 `MemoryHigh`，部署文档 7.2/7.3 更新；本提交按 main 部署。本节写于提交前，部署结果以服务器回执 `/root/aob-capture-memhigh-20261205/` 和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-12-05-capture-memory-high-wsnxxxs.md)
+- 待办：受影响作品需重新审查、补封面。审核隧道 `arenaofbias-moderation-tunnel` 自 11-30 23:15 起 host key 校验失败，自动审核全部转人工；须先线下核对新指纹，不要直接删除 known_hosts 记录。
+
 ## 2026-12-04 · 盲评作品字节数泄露（已授权提交、推送并上线）
 
 - 公开作品列表不再带 `bytes`，作者和管理员仍有。盲评一侧页面等于原文件加固定 537 字节注入，而生产公开目录 97% 的投稿大小在本题内唯一，等于一张页面大小到模型的对照表。抽组与揭晓接口本身不含身份，未改。

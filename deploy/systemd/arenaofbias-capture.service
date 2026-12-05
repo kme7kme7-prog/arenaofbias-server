@@ -32,7 +32,9 @@ ProtectControlGroups=yes
 # Chromium's sandbox needs user namespaces; do not restrict them here.
 # route.fetch() needs the content listener and approved CDNs on the host network.
 MemoryMax=1G
-MemoryHigh=768M
+# No MemoryHigh: without swap it cannot reclaim Chrome's memory, only throttle it in
+# D state below MemoryMax, so no OOM kill or restart ever happens. At MemoryMax the
+# kernel OOM-kills, OOMPolicy=stop ends the unit and Restart=on-failure starts it again.
 CPUQuota=100%
 CPUWeight=10
 IOWeight=10

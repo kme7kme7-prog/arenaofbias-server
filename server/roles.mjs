@@ -17,6 +17,6 @@ export function requireContributor(user) {
   return user;
 }
 
-export function authorOf({ role, name = null, avatar = null }) {
-  return { role: roleOf(role), name, avatar };
+export function authorOf({ role, name = null, avatar = null, id = null }) {
+  return { ...(id ? { id } : {}), role: roleOf(role), name, avatar };
 }

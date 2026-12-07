@@ -118,14 +118,17 @@ export function createQuestions(db, { references = null, restricted = null } = {
   }
   const lookup = (id) => fromPack(catalog?.snapshot().task(id)) ?? fromRow(one.get(id));
   const allQuestions = () => [...(catalog?.snapshot().tasks() ?? []).map(fromPack).filter(Boolean), ...all.all().map(fromRow)];
-  function dto(question, viewer = null, moderationView = false, adminView = false) {
+  function dto(question, viewer = null, moderationView = false, adminView = false, includeAuthorId = false) {
     return { id: question.id, title: question.title, summary: question.summary, prompt: question.prompt,
       promptVariants: question.promptVariants ?? [],
       category: question.category, domains: question.domains, tags: question.tags, templates: question.templates,
       references: question.references, referenceCredit: question.referenceCredit,
       version: question.version, date: question.date, createdAt: question.createdAt,
-      author: authorOf({ role: question.author_role, name: question.owner_name,
-        avatar: question.owner_id && question.owner_name ? avatarOf({ id: question.owner_id, avatar: question.owner_avatar }) : null }, adminView),
+      author: authorOf({
+        id: includeAuthorId && question.owner_id && question.owner_name ? question.owner_id : null,
+        role: question.author_role, name: question.owner_name,
+        avatar: question.owner_id && question.owner_name ? avatarOf({ id: question.owner_id, avatar: question.owner_avatar }) : null,
+      }, adminView),
       mine: Boolean(viewer?.id && viewer.id === question.owner_id), acceptsUploads: question.acceptsUploads, cover: coverFor(question, viewer),
       ...(moderationView ? { moderation: moderationView === 'admin' ? question.moderation : authorModeration(question.moderation) } : {}) };
   }
@@ -138,13 +141,13 @@ export function createQuestions(db, { references = null, restricted = null } = {
     saveOverride.run(question.id, next.display_json ?? null, next.moderation ?? null, next.accepts_uploads ?? null,
       next.cover_work ?? null, next.deleted_at ?? null, actor.id, Date.now());
   }
-  function adminQuestion(question, viewer, hidden = hiddenIdsFor(viewer)) {
-    return { ...dto(question, viewer, 'admin', true), ownerId: question.owner_id,
+  function adminQuestion(question, viewer, hidden = hiddenIdsFor(viewer), includeAuthorId = false) {
+    return { ...dto(question, viewer, 'admin', true, includeAuthorId), ownerId: question.owner_id,
       works: itemsFor(question.id).filter((work) => !hidden.has(work.id)).length, votes: visibleVotes(question.id, hidden),
       samples: question.packaged ? [] : works.all(question.id).filter((work) => work.owner_id === question.owner_id && !hidden.has(work.id))
         .map((work) => ({ id: work.id, taskId: work.task_id })) };
   }
-  const ownerQuestion = (question, viewer) => ({ ...dto(question, viewer, isSenior(viewer) ? 'admin' : true),
+  const ownerQuestion = (question, viewer, includeAuthorId = false) => ({ ...dto(question, viewer, isSenior(viewer) ? 'admin' : true, false, includeAuthorId),
     ...(question.moderation.status === 'rejected' ? { resubmittable: !approvedBefore.get(question.id) } : {}) });
   function referenceCredit(value = '') {
     if (typeof value !== 'string') fail(400, '参考图署名格式不正确');
@@ -245,22 +248,35 @@ export function createQuestions(db, { references = null, restricted = null } = {
   }
   return {
     bindCatalog(value) { catalog = value; },
-    all: (viewer = null) => allQuestions().filter(publicQuestion).map((question) => dto(question, viewer)),
-    get(id, viewer = null) {
+    all: (viewer = null, { includeAuthorId = false } = {}) => allQuestions().filter(publicQuestion).map((question) => dto(question, viewer, false, false, includeAuthorId)),
+    get(id, viewer = null, { includeAuthorId = false } = {}) {
       const question = lookup(id);
       const privileged = question && (viewer?.id === question.owner_id || isStaff(viewer));
-      return question && (publicQuestion(question) || privileged) ? dto(question, viewer, privileged ? isSenior(viewer) ? 'admin' : true : false) : null;
+      return question && (publicQuestion(question) || privileged) ? dto(question, viewer, privileged ? isSenior(viewer) ? 'admin' : true : false, false, includeAuthorId) : null;
     },
     // A rejected question its author can still resubmit: one that was never approved.
-    byOwner: (id, viewer = null) => owned.all(id).map(fromRow).map(question => ownerQuestion(question, viewer)),
+    byOwner: (id, viewer = null, { includeAuthorId = false } = {}) => owned.all(id).map(fromRow).map(question => ownerQuestion(question, viewer, includeAuthorId)),
+    publicByOwner(id, viewer = null, { includeAuthorId = true } = {}) {
+      const hidden = hiddenIdsFor(viewer);
+      return owned.all(id).map(fromRow)
+        .filter((question) => publicQuestion(question) && !isArenaOnlyQuestion(question))
+        .map((question) => ({
+          ...dto(question, viewer, false, false, includeAuthorId),
+          works: itemsFor(question.id).filter((work) => !hidden.has(work.id)).length,
+        }));
+    },
+    adminByOwner(id, viewer = null, { includeAuthorId = true } = {}) {
+      const hidden = hiddenIdsFor(viewer);
+      return owned.all(id).map(fromRow).map((question) => adminQuestion(question, viewer, hidden, includeAuthorId));
+    },
     resubmission(user, id) {
       const row = ownedOne.get(user.id, id) ?? fail(404, '题目不存在', 'not_found');
       return ownerQuestion(fromRow(row), user);
     },
     pendingCount: () => allQuestions().filter((question) => question.moderation.status === 'pending').length,
-    adminAll: (viewer = null) => { const hidden = hiddenIdsFor(viewer); return allQuestions().map((question) => adminQuestion(question, viewer, hidden)); },
+    adminAll: (viewer = null, { includeAuthorId = false } = {}) => { const hidden = hiddenIdsFor(viewer); return allQuestions().map((question) => adminQuestion(question, viewer, hidden, includeAuthorId)); },
     // Index reads need searchable text but not per-question work/vote queries.
-    adminIndex: (viewer = null) => allQuestions().map((question) => dto(question, viewer, 'admin', true)),
+    adminIndex: (viewer = null, { includeAuthorId = false } = {}) => allQuestions().map((question) => dto(question, viewer, 'admin', true, includeAuthorId)),
     adminVoteCounts: (viewer = null) => {
       const hidden = hiddenIdsFor(viewer);
       if (!hidden.size) return new Map(votesByTask.all().map(row => [row.task_id, row.n]));

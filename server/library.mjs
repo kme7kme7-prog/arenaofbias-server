@@ -737,12 +737,12 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
       return works.filter((work) => !work.curatedAs && work.status !== 'questioned' && (work.curated ? work.status === 'unverified' : !work.reviewedGalleryAt)
         && contentAllowed(work)).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     },
-    authorWorks(user) {
+    authorWorks(user, { includeAuthorId = false } = {}) {
       const seen = seenAt(user.id);
       const works = this.uploadsOf(user.id, user);
       const queue = new Map(works.some(work => work.status === 'unverified') ? this.reviewQueue().map((work, index) => [work.id, index]) : []);
       return works.map((work) => ({
-        ...this.toPublic(work, user),
+        ...this.toPublic(work, user, { includeAuthorId }),
         ...(work.status === 'unverified' && queue.has(work.id) ? { queueAhead: queue.get(work.id) } : {}),
         ...(workChangedAt(work) > seen ? { changed: true } : {}),
       }));
@@ -786,7 +786,7 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
     },
 
     metricsSnapshot: () => workMetrics.snapshot(),
-    toPublic(work, viewer, { admin = false, preview = true } = {}) {
+    toPublic(work, viewer, { admin = false, preview = true, includeAuthorId = false } = {}) {
       work = withDisplay(work);
       if (!work) return null;
       if (work.curated) {
@@ -817,7 +817,10 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
         ...(privileged ? { moderation: admin ? work.moderation : authorModeration(work.moderation) } : {}),
         ...(privileged ? { audience: work.audience, arena: arenaState(work) } : {}),
         reason: work.reason,
-        author: authorOf({ role: work.authorRole, name: work.ownerName, avatar: work.ownerAvatar }, admin),
+        author: authorOf({
+          id: includeAuthorId && work.ownerId && work.ownerName ? work.ownerId : null,
+          role: work.authorRole, name: work.ownerName, avatar: work.ownerAvatar,
+        }, admin),
         mine: Boolean(viewer && viewer.id === work.ownerId),
         addedAt: iso(work.createdAt),
         reviewedAt: iso(work.reviewedAt),
@@ -846,12 +849,12 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
       return face === 'arena' ? (work.calibrationArena ?? null) : (work.trial?.calibration ?? null);
     },
 
-    adminWork(work, viewer = null, { preview = true } = {}) {
+    adminWork(work, viewer = null, { preview = true, includeAuthorId = false } = {}) {
       work = withDisplay(work);
       const flags = { show_gallery: work.showGallery, show_arena: work.showArena, show_entertainment: work.showEntertainment };
       const override = work.curated ? q.override.get(work.taskId, work.id) : null;
       return {
-        ...this.toPublic(work, viewer, { admin: true, preview }),
+        ...this.toPublic(work, viewer, { admin: true, preview, includeAuthorId }),
         ...(work.curated ? {} : {
           reviewed: { gallery: iso(work.reviewedGalleryAt), arena: iso(work.reviewedArenaAt) } }),
         ...flags, calibration_gallery: work.curated ? (override?.calibration_gallery ? JSON.parse(override.calibration_gallery) : null) : work.trial.calibration ?? null,

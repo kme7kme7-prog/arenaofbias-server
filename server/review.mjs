@@ -63,24 +63,25 @@ function classify(viewer, questions, publicIds, works, logCount) {
 export function createReview({ catalog, library, questions, adminService, auth, qualification }) {
   const publisher = item => item.author?.role === 'user' ? item.author.name ?? '已注销的用户'
     : `${item.author?.name ?? catalog.snapshot().title} · ${roleNames[item.author?.role ?? 'admin']}`;
-  function index(viewer) {
-    const allQuestions = isSenior(viewer) ? questions.adminIndex(viewer) : catalog.tasks();
+  function index(viewer, includeAuthorId = false) {
+    const allQuestions = isSenior(viewer) ? questions.adminIndex(viewer, { includeAuthorId }) : catalog.tasks();
     const publicIds = new Set(catalog.tasks().filter(q => !q.tags?.includes('arena-only')).map(q => q.id));
     const works = library.allWorks({ viewer });
     const { questionById, buckets, counts } = classify(viewer, allQuestions, publicIds, works, library.auditLog(200, viewer).length);
     const thin = work => {
-      const dto = library.adminWork(work, viewer, { preview: false });
+      const dto = library.adminWork(work, viewer, { preview: false, includeAuthorId });
       for (const key of ['checks', 'trial', 'sourceName', 'root', 'entry', 'summary', 'note', 'calibration', 'calibration_gallery', 'calibration_arena']) delete dto[key];
       return { ...dto, bucket: buckets.get(work) };
     };
     return { allQuestions, questionById, publicIds, works, buckets, counts, thin };
   }
-  function questionDetail(id, viewer, current = null) {
+  function questionDetail(id, viewer, current = null, includeAuthorId = false) {
     const question = questions.adminGet(id, viewer) ?? fail(404, '题目不存在', 'not_found');
-    const data = current ?? index(viewer);
+    const data = current ?? index(viewer, includeAuthorId);
     const works = data.works.filter(w => w.taskId === id).map(data.thin);
     const sampleIds = new Set(question.samples.map(w => w.id));
     const { ownerId, ...dto } = question;
+    if (includeAuthorId && ownerId && dto.author?.name) dto.author = { id: ownerId, ...dto.author };
     return { question: { ...dto, samples: works.filter(w => sampleIds.has(w.id)) }, works, ...(current ? {} : { audit: library.auditFor(id, null, viewer) }) };
   }
   function navigation(viewer, logCount) {
@@ -98,10 +99,11 @@ export function createReview({ catalog, library, questions, adminService, auth, 
   const catalogIn = (q, filter) => ({ all: true, public: shown(q), waiting: waiting(q), hidden: !shown(q) && !waiting(q), closed: shown(q) && !q.acceptsUploads })[filter];
   return {
     list(query, viewer) {
-      const params = listQuery(query, ['panel', 'page', 'pageSize', 'autoPage', 'filter', 'q', 'task', 'arena', 'sort', 'category', 'domain']);
+      const params = listQuery(query, ['panel', 'page', 'pageSize', 'autoPage', 'filter', 'q', 'task', 'arena', 'sort', 'category', 'domain', 'guided']);
+      const includeAuthorId = query.get('guided') === '1';
       let panel = params.choice('panel', ['default', 'unverified', 'content', 'done', 'questions', 'catalog', 'works', 'log']);
       if (['questions', 'catalog'].includes(panel) && !isSenior(viewer)) fail(403, '需要高级管理员权限', 'forbidden');
-      const data = index(viewer), { counts, works, buckets, thin, allQuestions, questionById, publicIds } = data;
+      const data = index(viewer, includeAuthorId), { counts, works, buckets, thin, allQuestions, questionById, publicIds } = data;
       if (panel === 'default') panel = counts.questions ? 'questions' : counts.content ? 'content' : 'unverified';
       const { page, pageSize, q } = params;
       const result = { panel, works: [], questions: [], audit: [], counts, filterCounts: {}, total: 0, page, pageSize, scopeTotal: 0,
@@ -132,7 +134,7 @@ export function createReview({ catalog, library, questions, adminService, auth, 
         result.total = rows.length;
         const votes = panel === 'catalog' ? questions.adminVoteCounts(viewer) : null;
         result.questions = slice(rows, page, pageSize).map(row => {
-          if (panel === 'questions') return questionDetail(row.id, viewer, data).question;
+          if (panel === 'questions') return questionDetail(row.id, viewer, data, includeAuthorId).question;
           const { prompt, promptVariants, references, referenceCredit, ...summary } = row;
           return { ...summary, works: countWorks(row), votes: votes.get(row.id) ?? 0, workCounts: byTask.get(row.id) ?? {} };
         });

@@ -243,11 +243,17 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
     },
 
     // Admin member list: every account with its effective role, never the credentials or a full email.
-    list() {
+    memberInfo(user) {
+      if (!user) return null;
       const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
-      return q.listUsers.all().map((user) => ({ id: user.id, name: user.name, nickname: user.nickname || user.name, avatar: avatarOf(user),
-        role: roleFor(user), level: levelOf({ ...user, role: roleFor(user) }), fixed: admins.includes(user.name_key), email: maskEmail(user.email), emailVerified: Boolean(user.email && user.email_verified_at),
-        createdAt: iso(user.created_at), lastSeenAt: iso(user.last_seen_at) }));
+      const role = roleFor(user);
+      return { id: user.id, name: user.name, nickname: user.nickname || user.name, avatar: avatarOf(user),
+        role, level: levelOf({ ...user, role }), fixed: admins.includes(user.name_key), email: maskEmail(user.email), emailVerified: Boolean(user.email && user.email_verified_at),
+        createdAt: iso(user.created_at), lastSeenAt: iso(user.last_seen_at) };
+    },
+
+    list() {
+      return q.listUsers.all().map((user) => this.memberInfo(user));
     },
 
     setRole(actor, userId, role) {

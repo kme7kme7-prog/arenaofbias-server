@@ -45,6 +45,7 @@ import { createReferences } from './references.mjs';
 import { BACKEND_CATEGORY, DOMAIN_GROUPS, DOMAINS, GUIDED_DOMAIN_GROUPS, GUIDED_DOMAINS, AI_JUDGED, TRIAL_CATEGORIES, defaultTemplates, isAiJudgedTask, isPdfTask, isTrialTask, requireCategory, requireDomains } from './categories.mjs';
 import { BACKEND_TASK_IDS, backendLeaderboard, backendQuestions } from './backend-benchmark.mjs';
 import { createProfile } from './profile.mjs';
+import { createGuidedUsers } from './guided-users.mjs';
 import { registerShow1Compat } from './show1compat.mjs';
 import { registerShow1Guess } from './show1/guess.mjs';
 import { registerGuessRooms } from './show1/guess-room-http.mjs';
@@ -155,6 +156,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   const arena = createArena({ db, catalog, library, limits, revision: catalogRevision, curated });
   const qualification = createQualification({ db, catalog, library, auth });
   const management = createReview({ catalog, library, questions, adminService, auth, qualification });
+  const guidedUsers = createGuidedUsers({ db, catalog, auth, library, questions, arena, profile, adminService, qualification, readSubcategories, validSubcategory });
   const voters = createArenaVoters({ db, config });
   const voteRisk = createVoteRisk({ db, invalidate: () => arena.invalidate(), restricted });
   voteRisk.cleanup();
@@ -291,7 +293,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     for (let i = 0; i < allWorks.length; i += 32) {
       catalog.withSnapshot(() => {
         for (const work of allWorks.slice(i, i + 32)) {
-          if (library.visibleTo(work, 'show2')) works.push(library.toPublic(work, user));
+          if (library.visibleTo(work, 'show2')) works.push(library.toPublic(work, user, { includeAuthorId: includeTrial }));
         }
       });
       await yieldToRequests();
@@ -303,7 +305,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   const buildCatalog = (includeTrial) => createCatalogResponse(db, catalog, async (snapshot) => ({
     ...versionInfo(snapshot), serverVersion, providers: snapshot.providers(), domains: includeTrial ? GUIDED_DOMAINS : DOMAINS, domainGroups: includeTrial ? GUIDED_DOMAIN_GROUPS : DOMAIN_GROUPS,
     site: siteInfo(), works: (await galleryList(null, snapshot, { includeTrial })).map(withoutMine),
-    questions: withSolveStatuses(catalog.withSnapshot(() => questions.all().filter((question) => !isArenaOnlyQuestion(question)).map(withoutMine)), includeTrial),
+    questions: withSolveStatuses(catalog.withSnapshot(() => questions.all(null, { includeAuthorId: includeTrial }).filter((question) => !isArenaOnlyQuestion(question)).map(withoutMine)), includeTrial),
   }), { revision: includeTrial ? () => `${catalogRevision()}|${solveStatusRevision()}|${curated.revision()}` : catalogRevision });
   const publicCatalog = buildCatalog(false);
   const guidedCatalog = buildCatalog(true);
@@ -398,7 +400,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     const snapshot = catalog.snapshot();
     const { workAccess, ...live } = await activity(user, { includeTrial });
     return { ...versionInfo(snapshot), serverVersion, providers: snapshot.providers(), domains: includeTrial ? GUIDED_DOMAINS : DOMAINS, domainGroups: includeTrial ? GUIDED_DOMAIN_GROUPS : DOMAIN_GROUPS,
-      site: siteInfo(), ...(lite ? {} : { works: await galleryList(user, snapshot, { includeTrial }) }), questions: withSolveStatuses(questions.all(user).filter((question) => !isArenaOnlyQuestion(question)), includeTrial), ...session(user), ...live };
+      site: siteInfo(), ...(lite ? {} : { works: await galleryList(user, snapshot, { includeTrial }) }), questions: withSolveStatuses(questions.all(user, { includeAuthorId: includeTrial }).filter((question) => !isArenaOnlyQuestion(question)), includeTrial), ...session(user), ...live };
   }
   // Signed-out bootstrap is the same for everyone, so it is built once per generation.
   // Signed-in requests never touch it. private keeps CDNs from storing it.
@@ -846,6 +848,10 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
       reviewStats: library.reviewStats(), votes: arena.votesBy(user.id), ...profile.summary(user),
     };
   }));
+  router.on('GET', '/api/guided/users/:id', (ctx) => {
+    if (ctx.user) signedIn(ctx);
+    return catalog.withSnapshot(() => guidedUsers.get(ctx.params.id, ctx.url.searchParams, ctx.user));
+  });
   router.on('POST', '/api/me/works/seen', (ctx) => {
     const user = signedIn(ctx);
     limit.write(user.id);

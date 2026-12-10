@@ -31,6 +31,14 @@ export function createEmailAuth(db, auth, { mailer = { ready: mailReady, send: s
   const ipLimit = rateLimit(15 * 60000, Number(process.env.MAIL_IP_MAX || 30), '当前网络发送请求较多。', 'email_ip_limited');
   const emailLimit = rateLimit(15 * 60000, Number(process.env.MAIL_EMAIL_MAX || 3), '该邮箱发送次数已达上限。', 'email_limited');
 
+  function recoveryUser({ username, email }) {
+    if (email === undefined) return q.userByName.get(nameKey(String(username ?? '')));
+    const address = normalizeEmail(email);
+    if (username !== undefined || !validEmail(address)) return null;
+    const user = q.userByEmail.get(address);
+    return user?.email_verified_at ? user : null;
+  }
+
   async function deliver(email, code, purpose) {
     const refund = emailLimit(digest(email));
     try { await mailer.send({ to: email, code, purpose, expiresInMs: codeTtl }); }
@@ -100,12 +108,13 @@ export function createEmailAuth(db, auth, { mailer = { ready: mailReady, send: s
       const purpose = body.purpose;
       if (!['register', 'bind', 'reset'].includes(purpose)) fail(400, '请求类型无效。');
       if (purpose === 'bind' && !user) fail(401, '请先登录后再绑定邮箱。');
-      const email = purpose !== 'reset' ? normalizeEmail(body.email) : q.userByName.get(nameKey(String(body.username ?? '')))?.email;
-      if (purpose !== 'reset' && !validEmail(email)) fail(400, '请填写正确的邮箱地址。');
+      const address = normalizeEmail(body.email);
+      if (purpose !== 'reset' && !validEmail(address)) fail(400, '请填写正确的邮箱地址。');
       ipLimit(ip);
       await gate(body.turnstileToken, ip);
       // Ownership is checked only after the IP limit and the human check. A taken address
       // asking to register gets the ordinary response and a notice instead of a code.
+      const email = purpose === 'reset' ? recoveryUser(body)?.email : address;
       const owner = purpose !== 'reset' ? q.userByEmail.get(email) : null;
       if (owner && purpose === 'bind' && owner.id !== user.id) fail(409, '该邮箱已被其他账号绑定，请换一个。');
       if (!mailer.ready()) {
@@ -144,7 +153,7 @@ export function createEmailAuth(db, auth, { mailer = { ready: mailReady, send: s
       const purpose = body.purpose;
       if (!['bind', 'reset'].includes(purpose)) fail(400, '请求类型无效。');
       if (purpose === 'bind' && !user) fail(401, '请先登录后再绑定邮箱。');
-      const email = purpose === 'bind' ? normalizeEmail(body.email) : q.userByName.get(nameKey(String(body.username ?? '')))?.email;
+      const email = purpose === 'bind' ? normalizeEmail(body.email) : recoveryUser(body)?.email;
       if (!email || !match(purpose, email, body.code)) invalidCode();
       return { ok: true };
     },
@@ -160,10 +169,11 @@ export function createEmailAuth(db, auth, { mailer = { ready: mailReady, send: s
     reset(body) {
       if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 128)
         fail(400, '密码需要 8–128 位');
-      const user = q.userByName.get(nameKey(String(body.username ?? '')));
+      const user = recoveryUser(body);
       if (!user?.email || !match('reset', user.email, body.code, true)) invalidCode();
       auth.resetPassword(user.id, body.password);
-      return { reset: true };
+      // The mailbox has been proven and the code spent; email lookup can now return the login name.
+      return body.email === undefined ? { reset: true } : { reset: true, username: user.name };
     },
   };
 }

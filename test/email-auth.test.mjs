@@ -287,6 +287,42 @@ test('reset send is indistinguishable for unknown accounts; reset revokes every 
   assert.equal((await post('/api/auth/login', { username: 'alice', password: 'new correct horse' })).data.user.email, 'new@test.invalid');
 });
 
+test('a verified email recovers the original account without exposing its name before reset', async () => {
+  const username = 'email-recovery';
+  const password = 'old email password';
+  const email = 'recovery@test.invalid';
+  const user = await platform.auth.register(username, password);
+  platform.auth.bindEmail(user.id, email);
+  const send = (account) => post('/api/auth/email/send', { purpose: 'reset', ...account });
+  const verify = (account, code) => post('/api/auth/email/verify', { purpose: 'reset', ...account, code });
+  const nextPassword = 'new email password';
+  const reset = (account, code) => post('/api/auth/password/reset', { ...account, code, password: nextPassword });
+  const unknown = { email: 'unlinked@test.invalid' };
+  const account = { email: ` ${email.toUpperCase()} ` };
+  const missing = await send(unknown);
+  const before = messages.length;
+  const known = await send(account);
+  assert.equal(known.status, 200);
+  assert.deepEqual(known, missing);
+  assert.deepEqual(known.data, { sent: true, email: '' });
+  const deadline = Date.now() + 2000;
+  while (messages.length === before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(messages.length, before + 1);
+  assert.ok(messages.at(-1).includes(`To: <${email}>`));
+  const code = codeFromLastMail();
+  const ambiguous = { ...account, username };
+  assert.equal((await verify(unknown, code)).status, 400);
+  assert.equal((await verify(ambiguous, code)).status, 400);
+  assert.deepEqual((await verify(account, code)).data, { ok: true });
+  const result = await reset(account, code);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { reset: true, username });
+  assert.equal((await reset(account, code)).status, 400);
+  await assert.rejects(() => platform.auth.login(username, password), { status: 401 });
+  const current = await platform.auth.login(result.data.username, nextPassword);
+  assert.equal(current.id, user.id);
+});
+
 test('closing the platform waits for a reset email sent after the response', async () => {
   const dist = join(root, 'dist');
   const other = createPlatform({ config: { dist, dataDir: join(root, 'shutdown-data'),

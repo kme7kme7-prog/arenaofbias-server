@@ -1,3 +1,7 @@
+## 2026-12-12 · Persistent 思考强度（已授权提交上线）
+
+投稿接受 persistent 并保存为 Persistent，目录接口、管理端编辑与筛选同步。[验证记录](docs/archive/2026-12-12-persistent-wsnxxxs.md)
+
 ## 2026-12-12 · 自动内容审查改用 DeepSeek V4.1 Flash（已授权提交、推送并上线）
 
 - 审核模型由 GPT-6 Luna Flex 换为 DeepSeek 官方 `deepseek-flash`（V4.1 Flash，支持图片），`reasoning.effort=high`，仍走 Responses 兼容接口 `https://api.deepseek.com/responses`；去掉 Flex，结果不再写 `serviceTier`；密钥只读 `MODERATION_API_KEY`。新增 `MODERATION_REASONING_EFFORT`（默认 high）、`MODERATION_CONCURRENCY`（默认 2）。relay 改为转发 DeepSeek。

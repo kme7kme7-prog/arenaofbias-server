@@ -195,6 +195,37 @@ test('catalog immediately follows question/work visibility, moderation, profiles
   await changed(value => assert.equal(value.questions[0].id, 'two'));
 }));
 
+test('public work views expose only a coarse large flag while owners and staff keep exact bytes', async () => fixture(async ({ platform, call, admin, member }) => {
+  async function upload(name, body) {
+    const draft = await call(`/api/drafts?task=one&name=${name}`, { who: 'member', method: 'POST', raw: true, body });
+    assert.equal(draft.status, 200, draft.text);
+    const submitted = await call('/api/works', { who: 'member', method: 'POST', body: {
+      draftId: draft.data.draft.id, confirmed: true, title: name, modelId: 'model', effort: 'Default',
+      providerId: 'official', harnessOther: 'Test', generationMode: 'single-turn', humanIntervention: 'none',
+    } });
+    assert.equal(submitted.status, 200, submitted.text);
+    const id = submitted.data.work.id;
+    assert.equal((await call(`/api/works/one/${id}/review`, { who: 'admin', method: 'POST', body: { status: 'verified' } })).status, 200);
+    return id;
+  }
+  const small = await upload('small.html', '<!doctype html><h1>Small</h1>');
+  const large = await upload('large.html', Buffer.concat([Buffer.from('<!doctype html><h1>Large</h1>'),
+    Buffer.alloc(8 * 1024 * 1024, ' ')]));
+  for (const path of ['/api/catalog', '/api/bootstrap']) {
+    const works = (await call(path)).data.works;
+    for (const [id, expected] of [[small, false], [large, true]]) {
+      const work = works.find(item => item.id === id);
+      assert.equal(work.large, expected, `${path} ${id}`);
+      assert.equal(Object.hasOwn(work, 'bytes'), false, `${path} ${id}`);
+    }
+  }
+  for (const who of ['member', 'admin']) {
+    const works = (await call('/api/bootstrap', { who })).data.works;
+    assert.ok(works.find(item => item.id === small).bytes > 0, `${who} sees the small size`);
+    assert.ok(works.find(item => item.id === large).bytes >= 8 * 1024 * 1024, `${who} sees the large size`);
+  }
+}));
+
 test('a moderation write during a shared cold catalog build is visible before responses leave', async () => fixture(async ({ platform, call, admin, dist, data }) => {
   data.tasks[0].results = Array.from({ length: 96 }, (_, i) => ({ ...data.tasks[0].results[0], id: `work-${i}` }));
   writeFileSync(join(dist, 'data.json'), JSON.stringify(data));

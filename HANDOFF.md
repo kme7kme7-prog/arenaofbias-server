@@ -1,3 +1,8 @@
+## 2026-12-13 · 公开作品 large 入口标记（待合并）
+
+- 分支 `feat/public-large-entry-flag`，基于 `origin/main`（263cc76）。公开作品 DTO 增加布尔 `large`：数据库作品的入口 HTML ≥ 8 MiB（8388608 字节）时为 `true`，入口不可读时按包体积 `bytes` 下界判断。公开响应仍不含精确 `bytes`；作者与管理员视图不变。精选作品分支不加 `large`，盲评抽组响应形状未改。
+- 仅改 `server/library.mjs`、`test/catalog-http.test.mjs`、`docs/api-contract.md` 与本轮文档。check 228/0，全量 test 741/741。未提交、未推送、未部署，待合并。[本轮归档](docs/archive/2026-12-13-public-large-entry-flag-kme7kme7-prog.md)
+
 ## 2026-12-12 · Persistent 思考强度（已授权提交上线）
 
 投稿接受 persistent 并保存为 Persistent，目录接口、管理端编辑与筛选同步。[验证记录](docs/archive/2026-12-12-persistent-wsnxxxs.md)

@@ -1,4 +1,5 @@
-// Run on the review host; the platform reaches this loopback listener over SSH.
+// Run on the review host; the platform reaches this loopback listener over SSH. Only needed
+// when the platform cannot reach the review API directly.
 import { createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { pipeline } from 'node:stream/promises';
@@ -6,8 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const MAX_BODY = 81 * 1024 * 1024;
 const TIMEOUT = 15 * 60e3;
+const UPSTREAM = 'https://api.deepseek.com/responses';
 
-export function createModerationRelay({ apiKey, model = 'gpt-6-luna', request = httpsRequest }) {
+export function createModerationRelay({ apiKey, model = 'deepseek-flash', request = httpsRequest }) {
   if (!apiKey) throw new Error('MODERATION_API_KEY is required');
   return createServer(async (req, res) => {
     const reply = (status, data) => {
@@ -29,7 +31,7 @@ export function createModerationRelay({ apiKey, model = 'gpt-6-luna', request = 
       let payload;
       try { payload = JSON.parse(body); }
       catch { return reply(400, { error: { code: 'invalid_json' } }); }
-      if (payload?.model !== model || payload.service_tier !== 'flex' || payload.store !== false || payload.stream === true) {
+      if (payload?.model !== model || payload.stream === true) {
         return reply(400, { error: { code: 'review_request_required' } });
       }
       const controller = new AbortController();
@@ -40,7 +42,7 @@ export function createModerationRelay({ apiKey, model = 'gpt-6-luna', request = 
         if (res.headersSent) res.destroy();
         else if (!res.destroyed) reply(503, { error: { code: 'upstream_unavailable' } });
       };
-      const upstream = request('https://api.openai.com/v1/responses', {
+      const upstream = request(UPSTREAM, {
         method: 'POST', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT)]),
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       }, (incoming) => {

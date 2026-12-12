@@ -91,12 +91,16 @@ export const config = {
   captureTimeouts: captureTimeoutConfig(env),
   captureOptions: captureOptionsConfig(env),
   leaderboardWarmup: env.LEADERBOARD_WARMUP !== '0',
-  // New uploads stay private until the Flex check passes, and off the public work host until a human review.
+  // New uploads stay private until the automatic check passes, and off the public work host until a human review.
   moderation: {
     enabled: env.CONTENT_MODERATION === '1',
-    apiKey: env.MODERATION_API_KEY || env.OPENAI_API_KEY || '',
-    baseUrl: env.MODERATION_BASE_URL || 'https://api.openai.com/v1',
-    model: env.MODERATION_MODEL || 'gpt-6-luna',
+    // Only the review key: another provider's key in the environment is never sent to the review API.
+    apiKey: env.MODERATION_API_KEY || '',
+    baseUrl: env.MODERATION_BASE_URL || 'https://api.deepseek.com',
+    model: env.MODERATION_MODEL || 'deepseek-flash',
+    reasoningEffort: env.MODERATION_REASONING_EFFORT || 'high',
+    // Model reviews in flight at once; screenshots still run one at a time in the capture queue.
+    concurrency: Math.max(1, int(env.MODERATION_CONCURRENCY, 2)),
     // Who decides new submissions: machine (default), dots, or dots-review-only.
     // An admin override stored in the database takes precedence (scripts/moderation-token.mjs mode).
     mode: env.MODERATION_MODE || 'machine',

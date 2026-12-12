@@ -533,7 +533,7 @@ cp -a "$V" "$V.bak-reference-media-$TS"
 
 EdgeOne 和浏览器可能缓存了旧的 301（301 是永久重定向）。是否需要对这两个前缀在 EO 刷新 api 主机缓存，需运维确认；刷新时只按单个 URL 刷，不做目录或全站刷新。Gallery 目前仍把所有 `media/references/` 拼到 CDN，所以作者在 Gallery 里看自己待审题的参考图仍会 404（与现状一致，不是本次回归）；直接访问 api 主机的页面（如后台，是否全部走相对路径需确认）可正常显示。要彻底修好 Gallery 需另改前端：非公开题的参考图不走 CDN。
 
-## 6. Luna Flex 内容审查
+## 6. 自动内容审查（DeepSeek V4.1 Flash）
 
 实际运行状态以 HANDOFF 最新部署记录为准。首次启用时，按本文版本门禁与备份流程先发布配套后端（启动追加 v19），再发布前端。密钥只放受限服务器环境文件，不写入仓库、前端构建变量或验收日志：
 
@@ -542,14 +542,17 @@ EdgeOne 和浏览器可能缓存了旧的 301（301 是永久重定向）。是�
 [Service]
 Environment="CONTENT_MODERATION=1"
 Environment="CAPTURE=1"
-Environment="MODERATION_BASE_URL=https://api.openai.com/v1"
-Environment="MODERATION_MODEL=gpt-6-luna"
-# MODERATION_API_KEY 写入 server-secrets.env（见本文开头），不写在这里。
+Environment="MODERATION_BASE_URL=https://api.deepseek.com"
+Environment="MODERATION_MODEL=deepseek-flash"
+# 可选：MODERATION_REASONING_EFFORT（默认 high）、MODERATION_CONCURRENCY（默认 2）。
+# MODERATION_API_KEY 写入 server-secrets.env（见本文开头），不写在这里；不再读取 OPENAI_API_KEY。
 ```
+
+调用 DeepSeek 官方 Responses 兼容接口 `POST https://api.deepseek.com/responses`。`deepseek-flash` 由 DeepSeek-V4.1-Flash 提供，支持图片输入；思考强度 `reasoning.effort=high`。正式服务器能直连 `api.deepseek.com` 时不需要 6.1 的 relay 与 SSH tunnel；从 relay 切回直连时，把 moderation.conf 的 `MODERATION_BASE_URL` 改回上面的地址，并在 `server-secrets.env` 换上 DeepSeek 密钥，daemon-reload 后重启。
 
 生产启用截图和自动审核时，必须安装能被后端进程 `import('playwright')` 解析的 Playwright 及 Chrome，并保证服务账号可以启动浏览器；只在其他前端目录安装 Playwright 不保证后端可用。本服务不新增 npm 依赖声明，截图所需组件作为部署环境单独准备。`CAPTURE_BROWSER` 默认 `chrome`，对应本机 Chrome；所装 Playwright 必须支持 `routeWebSocket`。启动会实际探测导入和浏览器启动，并打印一次「自动截图可用」「自动截图不可用」或「自动截图已关闭」。
 
-浏览器启动失败后 `site.capture=false`，冷却五分钟后的下一件作品再尝试启动，恢复成功后变回 true；单个视口截图失败会用新 context 重试一次，两档仍需齐备才能送 Luna。`CAPTURE=0` 始终关闭截图。配置后 daemon-reload 并重启，在 bootstrap 同时核对 `site.capture`、`site.contentModeration` 和 `site.autoModeration`：后者只有审核开启、密钥已配置且截图当前可用时才为 true。审核开启但自动能力为 false 时，新作品转人工，前端应提示「管理员检查内容」。
+浏览器启动失败后 `site.capture=false`，冷却五分钟后的下一件作品再尝试启动，恢复成功后变回 true；单个视口截图失败会用新 context 重试一次，两档仍需齐备才能送审。`CAPTURE=0` 始终关闭截图。配置后 daemon-reload 并重启，在 bootstrap 同时核对 `site.capture`、`site.contentModeration` 和 `site.autoModeration`：后者只有审核开启、密钥已配置且截图当前可用时才为 true。审核开启但自动能力为 false 时，新作品转人工，前端应提示「管理员检查内容」。
 
 `newContext` 没有 Playwright 自带超时。单件截图另有总时长和分步上限，超时后这一件按失败结束（该视口仍重试一次；材料不齐则审核记 `capture_incomplete` 并转人工），关闭 context 与 page，截图队列和审核队列都继续下一件。这些调用无响应，或浏览器连接断开时，平台丢弃当前连接，下一件重新连接；配置了 `CAPTURE_ENDPOINT_FILE` 时会重新读取端点。这种丢弃不进入五分钟冷却。`0`、空值和非法值都退回默认值，不能把上限关掉。加载后 3.5 秒和延迟截图前 8.5 秒是固定等待，不是这些上限。路由安装、鼠标操作和页面文字还有内部上限（15 秒、10 秒、45 秒），同样受单件总时长约束。
 
@@ -576,13 +579,13 @@ WebGL 作品在截图机上走 SwiftShader 软件渲染，本身就慢。截图 
 
 审核在截图前先看入口 HTML 的文件大小：超过 `CAPTURE_MAX_PAGE_BYTES` 直接记 `page_too_large`，入口文件不存在记 `page_missing`，都转人工且不进截图队列。普通截图（非审核）遇到超大入口页同样跳过，作品显示文字封面。判断依据是入口文件，与原来送审时的 5MB 检查一致，不是整个作品包的大小。
 
-先在隔离环境确认两档截图及 Responses API 的 Flex 结构化响应；真实调用会计费，本地回归可使用模拟接口。用测试投稿确认公开列表/原作品源/媒体均被限制，作者与管理员可预览，自动通过后公开，疑似与错误转人工。后台人工通过内容理由选填，空白保存「人工复核通过」；拒绝理由必填。
+先在隔离环境确认两档截图及 DeepSeek Responses 接口的结构化响应；真实调用会计费，本地回归可使用模拟接口。用测试投稿确认公开列表/原作品源/媒体均被限制，作者与管理员可预览，自动通过后公开，疑似与错误转人工。后台人工通过内容理由选填，空白保存「人工复核通过」；拒绝理由必填。
 
-管理员直传与收件箱「登记并发布」视为管理员已完成人工内容审核：保存 approved / human、管理员名与「管理员上传」理由，写审计后一步核验发布，不送 Luna。仅登记收件箱仍走自动内容审核。普通作品核验接口在内容未放行时返回 409「请先完成内容审核」。
+管理员直传与收件箱「登记并发布」视为管理员已完成人工内容审核：保存 approved / human、管理员名与「管理员上传」理由，写审计后一步核验发布，不送模型审查。仅登记收件箱仍走自动内容审核。普通作品核验接口在内容未放行时返回 409「请先完成内容审核」。
 
 截图机器需能显示中文；Debian 可安装 `fonts-noto-cjk`，用 `fc-list :lang=zh` 确认可用，并用实际截图核对。缺少中文字体时，页面 innerText 仍可能正确，但图片中的文字会显示为方框，导致模型交人工；安装后需让截图浏览器重新启动。
 
-Flex 固定为唯一计费档，不自动改用标准档。密钥缺失、`CAPTURE=0`、浏览器不可用、容量不足或超时均会进入人工队列；不要以「上传成功」判断审查完成。旧作品标记 legacy，默认不批量重审。送审涵盖声明、页面文字、封面和两档首屏，不覆盖整包及全部交互。
+429、5xx、单次 5 分钟超时、连接中断和空白或无效 JSON 最多共试 3 次（间隔 10 秒、20 秒），仍失败转人工；400/401/402/422、未完成、拒答不重试。DeepSeek 自身安全过滤拦截（`incomplete_details.reason=content_filter`）记 `api_content_filter` 转人工。模型判通过却标出具体风险类别时按自相矛盾转人工。最多 2 件同时等模型，截图仍逐件进行。密钥缺失、余额不足（`api_http_402`）、`CAPTURE=0`、浏览器不可用均会进入人工队列；不要以「上传成功」判断审查完成。旧作品标记 legacy，默认不批量重审。送审涵盖声明、页面文字、封面和两档首屏，不覆盖整包及全部交互。
 
 关闭 `CONTENT_MODERATION` 会停止自动队列，新作品走旧流程，已有待审/拒绝作品仍保持限制。退回不理解 v19 内容状态的旧代码会公开这些作品，不能直接只回滚代码；须先停写并按备份流程恢复兼容数据库及文件，或保留支持内容访问限制的版本。
 
@@ -611,9 +614,9 @@ sudo -u <服务用户> DATA_DIR=<服务的 DATA_DIR> node scripts/moderation-tok
 
 ### 6.1 独立审查服务器与 SSH 连接
 
-正式站无法连接官方 API 时，可以在可用的审查服务器运行 `scripts/moderation-relay.mjs`。它只接受已配置 Key 的 `/v1/responses` 请求，限定 `gpt-6-luna`、`service_tier=flex`、`store=false` 和非流式响应；只连接官方 Responses API，保留上游 HTTP 状态，不重试或切换计费档。请求最多 81 MiB、上游时限 15 分钟，客户端断开会取消上游请求。未记录 Key、请求正文或提供商错误消息。
+正式站无法直连 DeepSeek 时，可以在可用的审查服务器运行 `scripts/moderation-relay.mjs`。它只接受已配置 Key 的 `/v1/responses` 请求，限定 `MODERATION_MODEL`（默认 `deepseek-flash`）和非流式响应；只连接 `https://api.deepseek.com/responses`，保留上游 HTTP 状态，自身不重试（重试由平台做）。请求最多 81 MiB、上游时限 15 分钟，客户端断开会取消上游请求。未记录 Key、请求正文或提供商错误消息。
 
-审查服务器用独立的 Node ≥ 22.13 运行环境与 systemd `arenaofbias-review-relay`，监听 `127.0.0.1:5280`。`/etc/arenaofbias-review.env` 为 root 持有的 0600 文件，配置 `MODERATION_API_KEY`、`MODERATION_MODEL=gpt-6-luna`、`REVIEW_PORT=5280`。服务以无登录 shell 的 `arena-review` 用户运行。无需新增 npm 依赖、公开 HTTP 端口、域名或修改已有 Nginx / Xray。
+审查服务器用独立的 Node ≥ 22.13 运行环境与 systemd `arenaofbias-review-relay`，监听 `127.0.0.1:5280`。`/etc/arenaofbias-review.env` 为 root 持有的 0600 文件，配置 `MODERATION_API_KEY`（DeepSeek 密钥）、`MODERATION_MODEL=deepseek-flash`、`REVIEW_PORT=5280`。服务以无登录 shell 的 `arena-review` 用户运行。无需新增 npm 依赖、公开 HTTP 端口、域名或修改已有 Nginx / Xray。
 
 正式服务器通过 systemd `arenaofbias-moderation-tunnel` 维护 SSH 本地转发：
 
@@ -629,7 +632,7 @@ ssh -NT -i /root/.ssh/arenaofbias-review-154.36.185.169 \
 
 SSH 使用独立 Ed25519 身份并固定主机公钥；远端授权公钥限制为 `restrict,port-forwarding,permitopen="127.0.0.1:5280"`，用户无登录 shell。上述两项新服务设为开机启动、失败后恢复，既有 Xray、443 监听及全局 Node 均不改动。
 
-先在正式服务器请求 `http://127.0.0.1:5280/health`，再用隔离作品跑实际截图和内容审查模块、确认 Luna Flex 响应。成功后将现有 moderation.conf 的 `MODERATION_BASE_URL` 改为 `http://127.0.0.1:5280/v1`，保留审核/截图开关，密钥仍在 `server-secrets.env`；daemon-reload、重启正式服务，再核对运行进程设置和公网 bootstrap。loopback HTTP 由上述 SSH 通道加密跨机传输。
+先在正式服务器请求 `http://127.0.0.1:5280/health`，再用隔离作品跑实际截图和内容审查模块、确认 DeepSeek 响应。成功后将现有 moderation.conf 的 `MODERATION_BASE_URL` 改为 `http://127.0.0.1:5280/v1`，保留审核/截图开关，密钥仍在 `server-secrets.env`；daemon-reload、重启正式服务，再核对运行进程设置和公网 bootstrap。loopback HTTP 由上述 SSH 通道加密跨机传输。
 
 回滚该连接仅需恢复备份 moderation.conf 并重启平台，再停止专用 tunnel/relay；不涉及数据迁移，也不删除 Xray 或修改共享端口。当前部署、实际验证与备份位置以 HANDOFF 最新记录为准。
 
@@ -729,7 +732,7 @@ add_header X-Frame-Options "SAMEORIGIN" always;
 | 密码方式 SSH | `Permission denied (publickey)` |
 | `systemctl show arenaofbias-server -p User` | `arenaofbias` |
 | `ps -o user,args -C chrome` | 非 root，无 `--no-sandbox` |
-| Luna 通过但未人工处理的投稿公开源 | 410 |
+| 自动审核通过但未人工处理的投稿公开源 | 410 |
 | 人工核验或人工内容通过后 | 200 |
 | 带 `type="password"` 的测试投稿 | 转 review，理由列出命中信号 |
 | 已注册邮箱发注册验证码 | 与正常发码相同的响应，邮箱收到注册提醒 |

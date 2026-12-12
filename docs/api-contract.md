@@ -503,7 +503,7 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 
 成功 `200`：`{ "work": <作品公开视图> }`。普通用户的作品初始状态为 `unverified`，管理员的作品初始状态为 `verified`。提交后自动排队无头截图（1440×900 与 390×844 两档，写回 `captures`；截图能力可用性见 `bootstrap.site.capture`）。
 
-普通用户启用内容审查时，响应含作者特权字段 `moderation.status: "pending"`，上传请求不等待 Flex。此时 `scene` 是一小时有效的随机 `p<32hex>` 预览源，作品尚不公开；内容状态与 `unverified` 核验状态独立，详见 3.24 节。
+普通用户启用内容审查时，响应含作者特权字段 `moderation.status: "pending"`，上传请求不等待模型审查。此时 `scene` 是一小时有效的随机 `p<32hex>` 预览源，作品尚不公开；内容状态与 `unverified` 核验状态独立，详见 3.24 节。
 
 高级与普通管理员提交（含题目示例、收件箱登记）保存 `moderation={status:"approved",source:"human",reviewer,reason:"管理员发布",at}` 并跳过自动内容审查。管理员的作品在提交事务中直接通过核验。题目示例的公开仍受题目审核约束。这条自动核验只属于网站 Cookie 会话。`batch-grant` 不进入该分支，见 3.27 节。
 
@@ -1052,11 +1052,11 @@ prompts/works/playground/works 支持 promptId（单个）或 promptIds（逗号
 - **`POST /api/works/:task/:id/moderation`**：仅管理员；JSON `{ "status": "approved" | "rejected", "reason": "人工理由" }`。通过理由选填，省略或空白时保存「人工复核通过」；拒绝理由必填，理由保存最多 500 字；无效决定或拒绝缺理由 400，无权限 403，作品不存在 404。成功 200 `{ "work": <管理员作品视图> }`，写 `content-review` audit 并刷新竞技场缓存。内容通过不改变来源核验或门面开关；示例作品需题目也人工通过、进入 catalog 后才公开，无需再次操作作品。
 - **`POST /api/works/:task/:id/moderation/retry`**：仅管理员，无需请求体；仅开启自动审查时可用，否则 409。成功 200 `{ "work": <pending 作品视图> }`，写 `content-retry` audit 并刷新竞技场缓存，重新进入队列并暂不公开。
 
-送审使用 Responses API，`gpt-6-luna`、`service_tier: flex`、`store: false`、xhigh 推理档、`max_output_tokens: 25000`、严格 JSON schema。材料为标题、简介、备注、生成信息、入口静态文字（模型名、厂商、档位、Harness 与服务商说明不送审）、可选封面，以及桌面/手机两档各两次截图：加载后 3.5 秒的首屏（即公开 captures），和滚动、点击中央后约 12 秒的延迟截图（`first-late.jpg` / `mobile-late.jpg`，仅供审查，不进入 captures、不经 `/media/` 提供）；每次截图都收集主页面和全部 iframe 的文字，共四段。截图上下文隐藏 `navigator.webdriver`，并把 UA 中的 `HeadlessChrome` 改为 `Chrome`。四张截图或四段文字缺任何一项都按截图不完整转 review。疑似风险返回 review，明确风险可返回 rejected。针对审查模型的提示词注入直接拒绝、不进入人工复核：先由规则扫描标题、简介、备注、模型名、厂商、档位、Harness/服务商说明、页面与渲染文字（命中则不调用模型，`categories` 含 `prompt-injection` 与 `signal:injection`），模型自身标出 `prompt-injection` 同样拒绝并替换其理由。`categories` 取固定枚举。管理员仍可用人工审核接口改判。未遍历所有交互；语境模糊交人工。
+送审使用 DeepSeek 的 Responses 兼容接口，`deepseek-flash`（V4.1 Flash）、`reasoning.effort: high`、`max_output_tokens: 25000`、JSON schema 输出；服务端再校验结构，未知类别记为 `other`，判 approved 却含 `other` 以外类别时改为 review。材料为标题、简介、备注、生成信息、入口静态文字（模型名、厂商、档位、Harness 与服务商说明不送审）、可选封面，以及桌面/手机两档各两次截图：加载后 3.5 秒的首屏（即公开 captures），和滚动、点击中央后约 12 秒的延迟截图（`first-late.jpg` / `mobile-late.jpg`，仅供审查，不进入 captures、不经 `/media/` 提供）；每次截图都收集主页面和全部 iframe 的文字，共四段。截图上下文隐藏 `navigator.webdriver`，并把 UA 中的 `HeadlessChrome` 改为 `Chrome`。四张截图或四段文字缺任何一项都按截图不完整转 review。疑似风险返回 review，明确风险可返回 rejected。针对审查模型的提示词注入直接拒绝、不进入人工复核：先由规则扫描标题、简介、备注、模型名、厂商、档位、Harness/服务商说明、页面与渲染文字（命中则不调用模型，`categories` 含 `prompt-injection` 与 `signal:injection`），模型自身标出 `prompt-injection` 同样拒绝并替换其理由。`categories` 取固定枚举。管理员仍可用人工审核接口改判。未遍历所有交互；语境模糊交人工。
 
 静态信号：结果返回后扫描作品内全部 `.html/.htm/.js/.mjs/.cjs/.svg`（合计上限 64MB，超出记为「部分脚本过大未扫描」）。命中密码输入框、`navigator.webdriver` / `HeadlessChrome`、以字面外部地址赋值 `location` / `location.assign|replace` / `window.open`、meta refresh，或可在审查后更换内容的 CDN 地址（jsdelivr / esm.sh 的 `gh/` 路径，jsdelivr `npm/`、unpkg、esm.sh 上不带精确 `x.y.z` 版本的包）时，approved 改为 review，`reason` 追加命中项，`categories` 追加 `signal:<id>`，管理员结果另含 `signals`。混淆代码可以绕过这些规则，它们只保证明显信号由人工确认。作品 CSP 的 jsdelivr 来源收紧为 `https://cdn.jsdelivr.net/npm/`，`gh/` 等其他路径一律不加载；上传检查把 `cdn.jsdelivr.net/gh` 列为会被拦截的外部资源。
 
-已取消公开投稿的定期复查：没有按小时扫描或到期自动截图/送审，`CONTENT_RECHECK_HOURS` 不再生效，也不写入新的复查基线。新投稿自动审核、人工审核及显式审核重试仍保留，已有 `source: "recheck"` 结果和审计按原规则读取，不自动恢复此前被拒或待人工处理的作品。缺密钥、截图不完整、超出材料限额、请求超过15分钟、429/其他错误、未完成/拒答/无效结构或未确认 Flex 均转 review，不自动重试或切换标准档。`CAPTURE=0` 无法完成自动审查。关闭审核开关不放行已有待审或被拒作品。
+已取消公开投稿的定期复查：没有按小时扫描或到期自动截图/送审，`CONTENT_RECHECK_HOURS` 不再生效，也不写入新的复查基线。新投稿自动审核、人工审核及显式审核重试仍保留，已有 `source: "recheck"` 结果和审计按原规则读取，不自动恢复此前被拒或待人工处理的作品。429、408、5xx、单次请求超过5分钟、连接中断与空白或无效结构最多共试3次，仍失败转 review，结果带 `attempts`（重试过时）；缺密钥、截图不完整、超出材料限额、其他 HTTP 错误、未完成或拒答直接转 review；DeepSeek 安全过滤拦截记 `error: "api_content_filter"` 转 review。`CAPTURE=0` 无法完成自动审查。关闭审核开关不放行已有待审或被拒作品。
 
 ### 3.25 盲评资格维护与代表作持久化（schema v26）
 

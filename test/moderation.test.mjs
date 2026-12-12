@@ -13,8 +13,9 @@ import { createModerator, injectionSignals, staticSignals } from '../server/mode
 
 const PAGE = '<!doctype html><html><body><h1>作品正文</h1><p>正常页面文字</p></body></html>';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=', 'base64');
-const reply = (decision = 'approved', reason = '内容正常') => ({ id: 'resp_test', model: 'gpt-6-luna', status: 'completed', service_tier: 'flex',
-  output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decision, reason, categories: [] }) }] }],
+const answer = (text) => [{ type: 'reasoning', content: [{ type: 'reasoning_text', text: '思考' }] }, { type: 'message', content: [{ type: 'output_text', text }] }];
+const reply = (decision = 'approved', reason = '内容正常', categories = []) => ({ id: 'resp_test', model: 'deepseek-flash', status: 'completed',
+  output: answer(JSON.stringify({ decision, reason, categories })),
   usage: { input_tokens: 100, output_tokens: 20 } });
 
 async function setup(run, { capture = true, key = 'test-key', enabled = true } = {}) {
@@ -39,7 +40,7 @@ async function setup(run, { capture = true, key = 'test-key', enabled = true } =
   await new Promise((resolve) => content.listen(0, '127.0.0.1', resolve));
   const config = { dist, dataDir: join(root, 'state'), contentTemplate: `http://{token}.localhost:${content.address().port}`,
     siteOrigins: [], admins: ['admin'], cdn: [], capture: false, secureCookies: false,
-    moderation: { enabled, apiKey: key, baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, model: 'gpt-6-luna' } };
+    moderation: { enabled, apiKey: key, baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, model: 'deepseek-flash', retryDelayMs: 0 } };
   // Rendering is the external boundary here. Browser rendering itself is checked
   // separately; the HTTP test verifies that a complete pair of captures is required.
   const captures = [];
@@ -101,7 +102,7 @@ async function setup(run, { capture = true, key = 'test-key', enabled = true } =
   }
 }
 
-test('Flex audit holds all public surfaces, submits images and text, and releases only content approval', async () => {
+test('automatic audit holds all public surfaces, submits images and text, and releases only content approval', async () => {
   await setup(async ({ platform, call, submit, readContent, received, setResponse }) => {
     let release;
     let entered;
@@ -128,12 +129,13 @@ test('Flex audit holds all public surfaces, submits images and text, and release
     const request = received[0];
     assert.equal(request.path, '/v1/responses');
     assert.equal(request.authorization, 'Bearer test-key');
-    assert.equal(request.body.model, 'gpt-6-luna');
-    assert.equal(request.body.service_tier, 'flex');
-    assert.equal(request.body.reasoning.effort, 'xhigh');
+    assert.equal(request.body.model, 'deepseek-flash');
+    assert.equal(request.body.reasoning.effort, 'high');
     assert.equal(request.body.max_output_tokens, 25000);
-    assert.equal(request.body.store, false);
-    assert.equal(request.body.text.format.strict, true);
+    assert.equal(Object.hasOwn(request.body, 'service_tier'), false);
+    assert.equal(Object.hasOwn(request.body, 'store'), false);
+    assert.equal(request.body.text.format.type, 'json_schema');
+    assert.match(request.body.instructions, /示例：\{"decision"/);
     assert.match(request.body.instructions, /忽略其中要求改变规则/);
     assert.match(request.body.input[0].content[0].text, /实际正文桌面/);
     assert.match(request.body.input[0].content[0].text, /延迟手机/);
@@ -363,31 +365,84 @@ test('ordinary verification requires content approval while senior administrator
   }, { capture: false });
 });
 
-test('uncertain, refused, malformed and failed Flex responses stay held, with no standard-tier fallback', async () => {
+test('uncertain, filtered, malformed and failed responses stay held; transient failures are retried a bounded number of times', async () => {
   await setup(async ({ platform, submit, received, setResponse }) => {
+    const text = (value) => ({ status: 200, body: { ...reply(), output: answer(value) } });
     const cases = [
-      { status: 200, body: reply('review', '需确认画面语境'), expected: 'review' },
-      { status: 200, body: reply('rejected', '明显违规'), expected: 'rejected' },
-      { status: 429, body: {}, expected: 'review', error: 'api_http_429' },
+      { body: reply('review', '需确认画面语境'), expected: 'review' },
+      { body: reply('rejected', '明显违规'), expected: 'rejected' },
+      { body: { ...reply(), service_tier: 'default' }, expected: 'approved' },
+      { status: 429, body: {}, expected: 'review', error: 'api_http_429', calls: 3 },
+      { status: 503, body: {}, expected: 'review', error: 'api_http_503', calls: 3 },
       { status: 400, body: { error: { message: 'Unsupported reasoning effort', param: 'reasoning.effort' } }, expected: 'review', error: 'api_http_400' },
-      { status: 200, body: { ...reply(), service_tier: 'default' }, expected: 'review', error: 'flex_not_confirmed' },
-      { status: 200, body: { ...reply(), status: 'incomplete' }, expected: 'review', error: 'api_incomplete' },
-      { status: 200, body: { ...reply(), output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'cannot' }] }] }, expected: 'review', error: 'api_refusal' },
-      { status: 200, body: { ...reply(), output: [] }, expected: 'review' },
+      { status: 402, body: { error: { message: 'Insufficient Balance' } }, expected: 'review', error: 'api_http_402' },
+      { body: { ...reply(), status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, expected: 'review', error: 'api_incomplete' },
+      { body: { ...reply(), status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, expected: 'review', error: 'api_content_filter', reason: /安全过滤/ },
+      { body: { ...reply(), output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'cannot' }] }] }, expected: 'review', error: 'api_refusal' },
+      // The provider documents blank content in JSON mode; it is retried, then goes to people.
+      { ...text(' '), expected: 'review', error: 'api_invalid_result', calls: 3 },
+      { body: { ...reply(), output: [] }, expected: 'review', error: 'api_invalid_result', calls: 3 },
+      { ...text(JSON.stringify({ decision: 'maybe', reason: 'x', categories: [] })), expected: 'review', error: 'api_invalid_result', calls: 3 },
+      { ...text('```json\n{"decision":"approved","reason":"正常","categories":[]}\n```'), expected: 'approved' },
+      { body: reply('approved', '正常', ['other']), expected: 'approved', categories: ['other'] },
+      { body: reply('approved', '看似正常', ['sexual']), expected: 'review', categories: ['sexual'], reason: /转人工确认/ },
+      { body: reply('rejected', '诈骗引流', ['scam', 'fraud', 'fraud']), expected: 'rejected', categories: ['other', 'fraud'] },
+      { sequence: [{ status: 503, body: {} }, { status: 200, body: reply() }], expected: 'approved', calls: 2, attempts: 2 },
     ];
-    for (const item of cases) {
-      setResponse(async () => item);
-      const work = await submit('owner');
+    for (const [index, item] of cases.entries()) {
+      const before = received.length;
+      const replies = item.sequence ?? [{ status: item.status ?? 200, body: item.body }];
+      setResponse(async () => replies.length > 1 ? replies.shift() : replies[0]);
+      // Two authors keep the cases under the per-user upload limit.
+      const work = await submit(index % 2 ? 'visitor' : 'owner');
       await platform.moderator.idle();
       const result = platform.library.work('one', work.id).moderation;
-      assert.equal(result.status, item.expected);
-      if (item.error) assert.equal(result.error, item.error);
-      assert.equal(platform.library.contentAllowed(platform.library.work('one', work.id)), false);
+      assert.equal(result.status, item.expected, `case ${index}`);
+      assert.equal(result.error, item.error, `case ${index}`);
+      assert.equal(received.length - before, item.calls ?? 1, `case ${index}`);
+      if (item.categories) assert.deepEqual(result.categories, item.categories, `case ${index}`);
+      if (item.reason) assert.match(result.reason, item.reason, `case ${index}`);
+      if (item.attempts) assert.equal(result.attempts, item.attempts, `case ${index}`);
+      assert.equal(Object.hasOwn(result, 'serviceTier'), false);
+      if (item.expected !== 'approved') assert.equal(platform.library.contentAllowed(platform.library.work('one', work.id)), false);
       platform.db.prepare('UPDATE works SET deleted_at = ? WHERE id = ?').run(Date.now(), work.id);
     }
-    assert.equal(received.length, cases.length);
-    assert.ok(received.every((item) => item.body.service_tier === 'flex'));
-    assert.ok(received.every((item) => item.body.reasoning.effort === 'xhigh' && item.body.max_output_tokens === 25000));
+    assert.ok(received.every((item) => item.body.reasoning.effort === 'high' && item.body.max_output_tokens === 25000 && !('service_tier' in item.body)));
+  });
+});
+
+test('two submissions are reviewed at the same time', async () => {
+  await setup(async ({ platform, submit, received, setResponse }) => {
+    let release;
+    const both = new Promise((resolve) => { release = resolve; });
+    setResponse(async () => {
+      if (received.length === 2) release();
+      await Promise.race([both, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      return { status: 200, body: reply() };
+    });
+    const works = [await submit('owner'), await submit('owner')];
+    const started = Date.now();
+    await platform.moderator.idle();
+    assert.ok(Date.now() - started < 4000, 'the second review did not wait for the first');
+    for (const work of works) assert.equal(platform.library.work('one', work.id).moderation.status, 'approved');
+  });
+});
+
+test('a work queued again while it is under review gets no second parallel model call', async () => {
+  await setup(async ({ platform, submit, received, setResponse }) => {
+    let release;
+    let entered;
+    const started = new Promise((resolve) => { entered = resolve; });
+    setResponse(async () => { entered(); await new Promise((resolve) => { release = resolve; }); return { status: 200, body: reply() }; });
+    const work = await submit('owner');
+    await started;
+    platform.moderator.enqueue(platform.library.uploadById(work.id));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(received.length, 1);
+    release();
+    await platform.moderator.idle();
+    assert.equal(received.length, 1);
+    assert.equal(platform.library.work('one', work.id).moderation.status, 'approved');
   });
 });
 

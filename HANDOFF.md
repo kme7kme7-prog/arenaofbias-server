@@ -1,3 +1,10 @@
+## 2026-12-12 · 自动内容审查改用 DeepSeek V4.1 Flash（已授权提交、推送并上线）
+
+- 审核模型由 GPT-6 Luna Flex 换为 DeepSeek 官方 `deepseek-flash`（V4.1 Flash，支持图片），`reasoning.effort=high`，仍走 Responses 兼容接口 `https://api.deepseek.com/responses`；去掉 Flex，结果不再写 `serviceTier`；密钥只读 `MODERATION_API_KEY`。新增 `MODERATION_REASONING_EFFORT`（默认 high）、`MODERATION_CONCURRENCY`（默认 2）。relay 改为转发 DeepSeek。
+- 逻辑：瞬时错误与空白/无效 JSON 最多共试 3 次；DeepSeek 安全过滤记 `api_content_filter`；服务端校验 JSON，approved 却含具体风险类别改为 review；最多 2 件同时等模型，同一作品不会并行审两次。
+- 验证：check 228/0，全量 740/740（含 #42 的用例）；真实 DeepSeek 端到端三件（普通 approved、赌博 rejected、隐藏注入被模型拒绝）共 4 秒。生产可直连 api.deepseek.com。
+- 现场后端原是未合并 main 的 PR #42（412a893）。经用户决定，main 先快进到 412a893，本提交接在其后，上线后现场 = #42 + 本轮。上线同时换 `server-secrets.env` 的审核密钥、moderation.conf 改直连 DeepSeek 并去掉对 tunnel 的依赖。本节写于提交前，部署结果以服务器回执 `/root/aob-deepseek-moderation-20261212/` 和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-12-12-deepseek-moderation-wsnxxxs.md)
+
 ## 2026-12-05 · 截图服务取消 MemoryHigh（已授权提交、推送并上线）
 
 - 现象：12-04 19:47 起截图全部 `new_context` 超时，截图 Chrome 27 个线程长期处于 D 状态，负载约 28 而 CPU 空闲。19:43 后的新投稿均无截图：17 件 `capture_incomplete` 转人工，18 件管理员上传缺封面。11-25 至 12-01 出现过同样症状，当时靠重启截图服务恢复。

@@ -18,8 +18,10 @@ import { GENERATION_FIELDS, IGNORED_GENERATION_FIELDS, generationFrom, generatio
 import { readWorkPreview } from './work-previews.mjs';
 import { mirrorPublicMedia, purgeWorkMedia, remirrorWorkMedia } from './cos-dual-write.mjs';
 import { contentUrl } from './content-path.mjs';
+import { entryBytes } from './capture.mjs';
 import { ALL_WORKS, catalogConflict, createRestricted, restrictedKeyOf, seesRestricted, workModelKey } from './restricted.mjs';
 
+const LARGE_ENTRY_BYTES = 8 * 1024 * 1024;
 const token = (prefix) => `${prefix}${randomBytes(16).toString('hex')}`;
 const workId = () => `up-${[...randomBytes(8)].map((byte) => (byte % 36).toString(36)).join('')}`;
 const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
@@ -828,6 +830,8 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
         captures: Object.fromEntries(Object.entries(work.captures).map(([id, file]) => [id, `media/${work.id}/${file}`])),
         cover: work.cover ? `media/${work.id}/${work.cover}` : null,
         files: work.files,
+        // Public gets only a coarse size flag, never the exact size.
+        large: (entryBytes(work) ?? Number(work.bytes)) >= LARGE_ENTRY_BYTES,
         // A blind side serves the same bytes plus fixed tags, so an exact size would name its work.
         ...(privileged ? { bytes: work.bytes } : {}),
         calibration: work.trial.calibration ?? null,

@@ -66,9 +66,12 @@ Gallery 的 `MEDIA_CDN_BASE_URL` 只切换静态 `assets/scenes/`，空或不设
 | 作品内容审核、重新自动审核、人工核验、对应批量接口 | 允许 | 允许，禁止处理自己的作品 |
 | 作品信息编辑、门面开关、校准、收件箱 | 允许 | 允许；自己的作品只可编辑信息 |
 | GET review、GET admin/works、私密预览令牌 | 允许 | 允许 |
-| 题目审核、题目编辑、GET admin/questions | 允许 | 403 |
+| 题目审核（通过 / 拒绝）、待审题目列表 | 允许 | 仅 Lv2+ 审题管理员，且只限待审题目 |
+| 题目编辑、改判已处理题目、GET admin/questions | 允许 | 403 |
 | 删除他人的题目或作品 | 允许，无票才可删除 | 403 |
 | 角色管理、流量、主编视角、其他未开放的旧管理员接口 | 允许 | 403 |
+
+Lv2+ 审题管理员是带审题权限的普通管理员（`users.question_review=1`，schema v64）：用户对象仍为 `role=moderator`、`level=2`，另有 `questionReview: true` 与 `capabilities.canReviewQuestions`。高级管理员用 `POST /api/admin/users/:id/role` 传 `{"level":"2+"}` 授予（CLI：`npm run admin -- <用户名> --level 2+`），设为其他任何等级即收回。可审核本人发起的题目。
 
 作者删除本人题目或作品沿用原作者规则。工作人员发作品跳过 AI 内容审查与人工内容审核，保存 human / approved，仍为 unverified，人工核验通过才公开；工作人员发题目仍进 pending，且不受 3 道待审上限约束。普通用户流程保持原有审核规则。`/admin/` 支持普通管理员登录，隐藏题目、删除他人条目、角色、流量等无权限入口；最终权限以后端 403 为准。
 
@@ -637,7 +640,7 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 
 `audit` 为审计日志倒序最多 200 条，`action` 取值含 `submit` / `verified` / `questioned` / `unverified` / `delete` / `role`。
 
-无参数保留完整旧响应。新 Gallery 使用 `?panel=default|unverified|content|done|questions|catalog|works|log&page=1&pageSize=50`，pageSize 上限100；content 另接 autoPage（默认1），分别分页人工与自动队列。default 按待审题目、人工内容、核验的顺序选择实际面板。questions/catalog 仅高级管理员可读。待审题目、人工内容、自动内容、核验默认最早在前，done/log 最新在前；catalog/works 支持 sort=latest|oldest|title，catalog 另支持 works。
+无参数保留完整旧响应。新 Gallery 使用 `?panel=default|unverified|content|done|questions|catalog|works|log&page=1&pageSize=50`，pageSize 上限100；content 另接 autoPage（默认1），分别分页人工与自动队列。default 按待审题目、人工内容、核验的顺序选择实际面板。questions 仅高级管理员与 Lv2+ 可读，catalog 仅高级管理员可读。待审题目、人工内容、自动内容、核验默认最早在前，done/log 最新在前；catalog/works 支持 sort=latest|oldest|title，catalog 另支持 works。
 
 分页响应为 `{panel,works,questions,audit,counts,filterCounts,total,page,pageSize,scopeTotal,questionChoices,domainChoices,autoWorks,autoTotal,autoPage}`。counts 为全局审核导航计数；filterCounts 为已套其它筛选但未套所选 chip 的计数；questionChoices 只含当前角色可见题目的 id/title。支持 q（最多200字符）、task/arena（works）、category/domain（catalog）及面板原有 filter。列表作品带权威 bucket 与生成信息，省略 checks/trial/正文说明/完整校准及适配预览校验；catalog 题目带 works/votes/workCounts，不含 prompt/reference 正文。待审 questions 当页仍带完整题面和轻量 samples；log 附当页日志所引现存作品的轻量行。重复、未知查询键或非法枚举/页码返回 `400 invalid_query`。
 
@@ -664,7 +667,7 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 - `lastSeenAt` 取 `users.last_seen_at`：登录时写入，之后带会话的请求最多每分钟更新一次，退出或会话清理后保留；从未登录为 `null`。
 - `works` 统计未删除且所属题目未删除的作品：`rejected` 为内容审核拒绝，其余按核验状态；`questions` 为未删除的题目数，`votes` 为计票数（跳过不入库）。`trusted` 与 `pendingLimit` 沿用投稿额度规则，管理员为 `false` / `null`（不限）。
 
-可选分页 `?page=1&pageSize=50&filter=all|0|1|2|3|trusted&q=…&email=bound|unbound&active=week|month|idle&sort=seen|latest|oldest|works|votes`，pageSize≤100。响应增加 total/page/pageSize/scopeTotal/filterCounts（角色 chip）、counts（审核导航）、audit（原最近200条全局记录中的 role 操作）；users 仅含当前页且每位成员字段与旧完整响应一致。角色/可信额度批量汇总，保持历史存疑审计与删除作品的原额度口径。查询键重复、未知或非法值返回 `400 invalid_query`。
+可选分页 `?page=1&pageSize=50&filter=all|0|1|2|2+|3|trusted&q=…&email=bound|unbound&active=week|month|idle&sort=seen|latest|oldest|works|votes`，pageSize≤100。响应增加 total/page/pageSize/scopeTotal/filterCounts（角色 chip）、counts（审核导航）、audit（原最近200条全局记录中的 role 操作）；users 仅含当前页且每位成员字段与旧完整响应一致。角色/可信额度批量汇总，保持历史存疑审计与删除作品的原额度口径。查询键重复、未知或非法值返回 `400 invalid_query`。
 
 审核导航 counts 按每次请求的题目/作品状态批量投影计算，与 review 同一分类规则；不为计数生成全站作者、题面、参考资料及作品详情，不跨请求缓存权限或审核状态。已删除的数据包作品同数据库作品一样不进入管理列表与导航计数。
 
@@ -1170,7 +1173,7 @@ session/bootstrap 的顶层 `qualification` 只有本人存在 active attempt �
 | POST `/api/admin/qualification/pairs` **新增** | lv3；`{taskId,aWorkId,bWorkId,correctAnswer:'a'\|'b',explanation?,enabled?:true}` | `{pair}`；服务器生成 id/version，计算内容快照；不接受客户端 digest 或 score |
 | PATCH `/api/admin/qualification/pairs/:id` **新增** | lv3；`{version,taskId?,aWorkId?,bWorkId?,correctAnswer?,explanation?,enabled?}` | `{pair}`；先组合成完整新标准对重新校验，pair version 冲突409/exam_revision_conflict；不改已开始考卷 |
 | DELETE `/api/admin/qualification/pairs/:id` **新增** | lv3；`{version}` | `{ok:true}`；软停用并增加版本，已有考卷快照保留 |
-| POST `/api/admin/users/:id/role` **改动** | lv3；`{level:0\|1\|2\|3}` | `{user:{id,name,role,level}}`；事务映射 role/member_level；防降自己和配置固定 admin。兼容旧 `{role}` 时 role=user 明确映射 lv0 |
+| POST `/api/admin/users/:id/role` **改动** | lv3；`{level:0\|1\|2\|"2+"\|3}` | `{user:{id,name,role,level}}`；事务映射 role/member_level；防降自己和配置固定 admin。兼容旧 `{role}` 时 role=user 明确映射 lv0 |
 
 所有试卷提交使用 attempt 自己冻结的 settings 和 pair 版本，不接收管理员列表对象回传当答案。考试题库为 0 时不能宣称考试已可用；需管理员先维护至少 questionCount 个可用标准对，再开放报名。
 

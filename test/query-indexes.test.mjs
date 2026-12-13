@@ -25,7 +25,7 @@ test('read indexes upgrade v52 without changing records, ballot order or expired
   const records = () => Object.fromEntries(['users', 'votes', 'matches', 'audit'].map(table =>
     [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
   // Later migrations may append a defaulted column. Compare the v52 fields, not that addition.
-  const comparable = (rows) => ({ ...rows, users: rows.users.map(({ role_security_version, ...user }) => user) });
+  const comparable = (rows) => ({ ...rows, users: rows.users.map(({ role_security_version, question_review, ...user }) => user) });
   const plan = (sql, ...args) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail).join('\n');
   try {
     for (const migration of MIGRATIONS.slice(0, 52)) typeof migration === 'function' ? migration(db) : db.exec(migration);

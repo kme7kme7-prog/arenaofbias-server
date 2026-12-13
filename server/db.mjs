@@ -929,6 +929,11 @@ const MIGRATIONS = [
       .run('game', '游戏', now, now).changes;
     if (added) db.prepare('UPDATE curated_settings SET revision=revision+1,updated_at=? WHERE id=1').run(now);
   },
+  // v64: Lv2+, a moderator who may also review questions.
+  (db) => {
+    if (db.prepare('PRAGMA table_info(users)').all().some((column) => column.name === 'question_review')) return;
+    db.exec('ALTER TABLE users ADD COLUMN question_review INTEGER NOT NULL DEFAULT 0 CHECK(question_review IN (0,1))');
+  },
 ];
 
 // Exported so tests can build databases at an intermediate schema version.

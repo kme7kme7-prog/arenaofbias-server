@@ -923,7 +923,7 @@ describe('platform lifecycle', () => {
     const root = list.data.users.find((user) => user.name === 'root');
     assert.ok(alice && root);
     assert.deepEqual(Object.keys(alice).sort(), ['avatar', 'createdAt', 'email', 'emailVerified', 'exam', 'fixed', 'id', 'lastSeenAt', 'level', 'name', 'nickname',
-      'pendingLimit', 'questions', 'role', 'trusted', 'votes', 'works'], 'the list never carries salt or hash');
+      'pendingLimit', 'questionReview', 'questions', 'role', 'trusted', 'votes', 'works'], 'the list never carries salt or hash');
     const stored = platform.db.prepare('SELECT email FROM users WHERE id = ?').get(alice.id).email;
     assert.equal(alice.email, stored ? `${stored[0]}***${stored.slice(stored.indexOf('@'))}` : null, 'emails are masked');
     assert.equal(root.fixed, true, 'ADMIN_USERNAMES accounts are marked fixed');

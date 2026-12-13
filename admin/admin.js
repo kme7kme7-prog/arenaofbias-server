@@ -167,7 +167,7 @@ const contentReady = (w) => ['legacy', 'approved'].includes(w.moderation?.status
 const isStaff = (user) => ['admin', 'moderator'].includes(user?.role);
 const isSenior = () => state.user?.role === 'admin';
 const canDecide = () => isStaff(state.user);
-const LEVELS = { 3: 'Lv3 高级管理员', 2: 'Lv2 普通管理员', 1: 'Lv1 认证成员', 0: 'Lv0 成员' };
+const LEVELS = [['3', 'Lv3 高级管理员'], ['2+', 'Lv2+ 审题管理员'], ['2', 'Lv2 普通管理员'], ['1', 'Lv1 认证成员'], ['0', 'Lv0 成员']];
 const levelOfUser = (u) => u.level ?? ({ admin: 3, moderator: 2 }[u.role] ?? 0);
 const publisher = (item) => item.author?.role === 'user' ? '用户' : '管理员';
 const faceOn = (w, face = state.system) => !contentHeld(w) && Boolean(w[`show_${face}`] ?? AUDIENCE_FACE[face].includes(w.audience));
@@ -1360,10 +1360,10 @@ function usersView() {
     const level = levelOfUser(u);
     return `<tr>
       <td class="c-title"><span class="avatar" aria-hidden="true">${esc(u.name.slice(0, 1).toUpperCase())}</span><b>${esc(u.name)}</b>${self ? '<span class="badge">当前账号</span>' : ''}</td>
-      <td><span class="status role-${level === 3 ? 'admin' : 'user'}">${icon(level >= 2 ? 'shield' : 'user')}${LEVELS[level]}</span></td>
+      <td><span class="status role-${level === 3 ? 'admin' : 'user'}">${icon(level >= 2 ? 'shield' : 'user')}${LEVELS.find(([value]) => value === (u.questionReview ? '2+' : String(level)))[1]}</span></td>
       <td>${level < 2 ? esc(examLine(u.exam)) : '—'}</td>
       <td><time>${formatTime(u.createdAt)}</time></td>
-      <td class="c-actions"><select class="input" data-user-role="${esc(u.id)}" aria-label="调整${esc(u.name)}的等级"${self ? ' disabled title="不能修改自己的等级"' : ''}>${Object.entries(LEVELS).sort(([x], [y]) => y - x).map(([value, label]) => `<option value="${value}"${Number(value) === level ? ' selected' : ''}>${label}</option>`).join('')}</select></td>
+      <td class="c-actions"><select class="input" data-user-role="${esc(u.id)}" aria-label="调整${esc(u.name)}的等级"${self ? ' disabled title="不能修改自己的等级"' : ''}>${LEVELS.map(([value, label]) => `<option value="${value}"${value === (u.questionReview ? '2+' : String(level)) ? ' selected' : ''}>${label}</option>`).join('')}</select></td>
     </tr>`;
   }).join('');
   return `${pageHero('用户管理', '用户', '账号与等级。Lv2 及以上可以审核作品；只有 Lv3 高级管理员能调整等级，自己的等级只能由别的高级管理员修改。', [['账号', users.length], ['管理员（Lv2+）', users.filter((u) => levelOfUser(u) >= 2).length]])}
@@ -2384,7 +2384,7 @@ document.addEventListener('change', async (e) => {
   const roleSelect = e.target.closest('[data-user-role]');
   if (roleSelect) {
     roleSelect.disabled = true;
-    try { await api(`admin/users/${encodeURIComponent(roleSelect.dataset.userRole)}/role`, { method: 'POST', body: { level: Number(roleSelect.value) } }); await reload(); toast('等级已更新'); }
+    try { await api(`admin/users/${encodeURIComponent(roleSelect.dataset.userRole)}/role`, { method: 'POST', body: { level: roleSelect.value === '2+' ? '2+' : Number(roleSelect.value) } }); await reload(); toast('等级已更新'); }
     catch (error) { toast(error.message); roleSelect.disabled = false; }
     return;
   }

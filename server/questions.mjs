@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { avatarOf } from './auth.mjs';
 import { transaction } from './db.mjs';
 import { fail, resolveInside } from './http.mjs';
-import { authorOf, isSenior, isStaff, roleOf } from './roles.mjs';
+import { authorOf, canReviewQuestions, isSenior, isStaff, roleOf } from './roles.mjs';
 import { BACKEND_CATEGORY, compatibleTemplates, defaultTemplates, requireCategory, requireDomains } from './categories.mjs';
 import { seesRestricted } from './restricted.mjs';
 import { mirrorReferenceMedia, packReferenceKey, purgePackReferenceMedia, purgeWorkMedia } from './cos-dual-write.mjs';
@@ -346,9 +346,10 @@ export function createQuestions(db, { references = null, restricted = null } = {
       return dto(edited, actor, 'admin', true);
     },
     review(actor, id, body) {
-      if (!isSenior(actor)) fail(403, '仅高级管理员可以操作');
+      if (!canReviewQuestions(actor)) fail(403, '仅审题管理员和高级管理员可以操作');
       const question = lookup(id);
       if (!question) fail(404, '题目不存在');
+      if (!isSenior(actor) && !['pending', 'review'].includes(question.moderation.status)) fail(403, '仅高级管理员可以改判已处理的题目');
       if (!['approved', 'rejected'].includes(body.status)) fail(400, '题目审核结果无效');
       if (body.reason != null && typeof body.reason !== 'string') fail(400, '审核理由格式不正确');
       const reason = (body.reason ?? '').trim();

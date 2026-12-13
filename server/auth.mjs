@@ -4,7 +4,7 @@ import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'no
 import { AVATARS } from './config.mjs';
 import { fail, HttpError, uniqueCookie } from './http.mjs';
 import { transaction } from './db.mjs';
-import { roleOf, isStaff, isSenior, levelOf, capabilitiesOf, canSkipEmail } from './roles.mjs';
+import { roleOf, isStaff, isSenior, isQuestionReviewer, levelOf, levelLabel, capabilitiesOf, canSkipEmail } from './roles.mjs';
 
 const COOKIE = 'sp_session';
 const SCRYPT = { N: 16384, r: 8, p: 1 };
@@ -36,7 +36,7 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
     insertVerifiedUser: db.prepare('INSERT INTO users (id, name, name_key, role, salt, hash, created_at, email, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE'),
     upgradeHash: db.prepare('UPDATE users SET salt = ?, hash = ?, hash_params = NULL WHERE id = ?'),
-    setLevel: db.prepare('UPDATE users SET role=?, member_level=?, level_since=?, level_source=? WHERE id=?'),
+    setLevel: db.prepare('UPDATE users SET role=?, member_level=?, level_since=?, level_source=?, question_review=? WHERE id=?'),
     bumpSecurity: db.prepare('UPDATE users SET role_security_version = COALESCE(role_security_version, 0) + 1 WHERE id = ?'),
     setNickname: db.prepare('UPDATE users SET nickname = ? WHERE id = ?'),
     setAvatar: db.prepare('UPDATE users SET avatar = ? WHERE id = ?'),
@@ -63,7 +63,7 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
     const role = roleFor(user);
     if (role !== user.role) {
       const at = Date.now();
-      q.setLevel.run(role, user.member_level, at, 'admin', user.id);
+      q.setLevel.run(role, user.member_level, at, 'admin', user.question_review, user.id);
       q.bumpSecurity.run(user.id);
       return q.userById.get(user.id);
     }
@@ -71,16 +71,17 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
   }
 
   function assignedRole(value) {
+    if (value === '2+') return { role: 'moderator', member: 0, reviewer: 1 };
     if (Number.isInteger(value) && value >= 0 && value <= 3) return { role: value === 3 ? 'admin' : value === 2 ? 'moderator' : 'user', member: value === 1 ? 1 : 0 };
     if (!['user','moderator','admin'].includes(value)) fail(400, '角色无效');
     return { role: value, member: 0 };
   }
   function assign(user, value) {
-    const { role, member } = assignedRole(value);
+    const { role, member, reviewer = 0 } = assignedRole(value);
     if (admins.includes(user.name_key) && role !== 'admin') fail(409, '该账号由 ADMIN_USERNAMES 固定为管理员，请先修改服务器配置');
-    const changed = levelOf(user) !== levelOf({ role, member_level: member });
+    const changed = levelLabel(user) !== levelLabel({ role, member_level: member, question_review: reviewer });
     const securityChanged = user.role !== role || (user.member_level ?? 0) !== member;
-    q.setLevel.run(role, member, changed ? Date.now() : user.level_since, changed ? 'admin' : user.level_source, user.id);
+    q.setLevel.run(role, member, changed ? Date.now() : user.level_since, changed ? 'admin' : user.level_source, reviewer, user.id);
     if (securityChanged) q.bumpSecurity.run(user.id);
     return q.userById.get(user.id);
   }
@@ -96,7 +97,7 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
   }
 
   return {
-    public: (user) => (user ? { id: user.id, name: user.name, nickname: user.nickname || user.name, avatar: avatarOf(user), role: roleOf(user.role), level: levelOf(user), levelSince: user.level_since ? new Date(user.level_since).toISOString() : null, levelSource: user.level_source ?? null, capabilities: capabilitiesOf(user), emailOptional: canSkipEmail(user) } : null),
+    public: (user) => (user ? { id: user.id, name: user.name, nickname: user.nickname || user.name, avatar: avatarOf(user), role: roleOf(user.role), level: levelOf(user), questionReview: isQuestionReviewer(user), levelSince: user.level_since ? new Date(user.level_since).toISOString() : null, levelSource: user.level_source ?? null, capabilities: capabilitiesOf(user), emailOptional: canSkipEmail(user) } : null),
     byId: (id) => { const user = q.userById.get(id); return user ? syncRole(user) : null; },
     isAdminName(rawName) {
       const key = nameKey(String(rawName ?? ''));
@@ -248,7 +249,7 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
       const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
       const role = roleFor(user);
       return { id: user.id, name: user.name, nickname: user.nickname || user.name, avatar: avatarOf(user),
-        role, level: levelOf({ ...user, role }), fixed: admins.includes(user.name_key), email: maskEmail(user.email), emailVerified: Boolean(user.email && user.email_verified_at),
+        role, level: levelOf({ ...user, role }), questionReview: isQuestionReviewer({ ...user, role }), fixed: admins.includes(user.name_key), email: maskEmail(user.email), emailVerified: Boolean(user.email && user.email_verified_at),
         createdAt: iso(user.created_at), lastSeenAt: iso(user.last_seen_at) };
     },
 
@@ -262,7 +263,7 @@ export function createAuth(db, { admins, secureCookies, cookieSameSite = 'Lax', 
       if (!user) fail(404, '用户不存在');
       if (user.id === actor.id) fail(409, '不能修改自己的角色，避免把自己锁在管理端之外');
       const next = assign(user, role);
-      return { id: next.id, name: next.name, role: next.role, level: levelOf(next) };
+      return { id: next.id, name: next.name, role: next.role, level: levelOf(next), questionReview: isQuestionReviewer(next) };
     },
   };
 }

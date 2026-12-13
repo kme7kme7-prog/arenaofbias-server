@@ -1,7 +1,7 @@
 // Request-local indexes for Gallery management. Role checks remain in the routes;
 // no result is retained across requests or moderation/role changes.
 import { fail } from './http.mjs';
-import { isSenior } from './roles.mjs';
+import { canReviewQuestions, isSenior } from './roles.mjs';
 
 const invalid = () => fail(400, '列表参数无效', 'invalid_query');
 export function listQuery(query, allowed) {
@@ -51,7 +51,7 @@ function classify(viewer, questions, publicIds, works, logCount) {
     else bucket = 'off';
     return [work, bucket];
   }));
-  const counts = { questions: isSenior(viewer) ? questions.filter(waiting).length : 0, content: 0, auto: 0, unverified: 0, done: 0,
+  const counts = { questions: canReviewQuestions(viewer) ? questions.filter(waiting).length : 0, content: 0, auto: 0, unverified: 0, done: 0,
     catalog: isSenior(viewer) ? questions.length : 0, works: works.length, log: logCount };
   for (const value of buckets.values()) {
     if (['content', 'auto', 'unverified'].includes(value)) counts[value]++;
@@ -64,7 +64,7 @@ export function createReview({ catalog, library, questions, adminService, auth, 
   const publisher = item => item.author?.role === 'user' ? item.author.name ?? '已注销的用户'
     : `${item.author?.name ?? catalog.snapshot().title} · ${roleNames[item.author?.role ?? 'admin']}`;
   function index(viewer, includeAuthorId = false) {
-    const allQuestions = isSenior(viewer) ? questions.adminIndex(viewer, { includeAuthorId }) : catalog.tasks();
+    const allQuestions = canReviewQuestions(viewer) ? questions.adminIndex(viewer, { includeAuthorId }) : catalog.tasks();
     const publicIds = new Set(catalog.tasks().filter(q => !q.tags?.includes('arena-only')).map(q => q.id));
     const works = library.allWorks({ viewer });
     const { questionById, buckets, counts } = classify(viewer, allQuestions, publicIds, works, library.auditLog(200, viewer).length);
@@ -88,7 +88,7 @@ export function createReview({ catalog, library, questions, adminService, auth, 
     const states = questions.reviewStates();
     const publicQuestions = states.filter(q => ['legacy', 'approved'].includes(q.moderation?.status));
     const publicIds = new Set(publicQuestions.filter(q => !q.tags?.includes('arena-only')).map(q => q.id));
-    return classify(viewer, isSenior(viewer) ? states : publicQuestions, publicIds,
+    return classify(viewer, canReviewQuestions(viewer) ? states : publicQuestions, publicIds,
       library.reviewStates(new Set(states.map(q => q.id)), viewer), logCount).counts;
   }
   const workFilters = ['all', 'public', 'content', 'unverified', 'questioned', 'off', 'rejected'];
@@ -102,7 +102,8 @@ export function createReview({ catalog, library, questions, adminService, auth, 
       const params = listQuery(query, ['panel', 'page', 'pageSize', 'autoPage', 'filter', 'q', 'task', 'arena', 'sort', 'category', 'domain', 'guided']);
       const includeAuthorId = query.get('guided') === '1';
       let panel = params.choice('panel', ['default', 'unverified', 'content', 'done', 'questions', 'catalog', 'works', 'log']);
-      if (['questions', 'catalog'].includes(panel) && !isSenior(viewer)) fail(403, '需要高级管理员权限', 'forbidden');
+      if (panel === 'catalog' && !isSenior(viewer)) fail(403, '需要高级管理员权限', 'forbidden');
+      if (panel === 'questions' && !canReviewQuestions(viewer)) fail(403, '仅审题管理员和高级管理员可以操作', 'forbidden');
       const data = index(viewer, includeAuthorId), { counts, works, buckets, thin, allQuestions, questionById, publicIds } = data;
       if (panel === 'default') panel = counts.questions ? 'questions' : counts.content ? 'content' : 'unverified';
       const { page, pageSize, q } = params;
@@ -184,16 +185,17 @@ export function createReview({ catalog, library, questions, adminService, auth, 
     question: questionDetail,
     members(query, viewer) {
       const params = listQuery(query, ['page', 'pageSize', 'filter', 'q', 'email', 'active', 'sort']);
-      const filter = params.choice('filter', ['all', '0', '1', '2', '3', 'trusted']);
+      const filter = params.choice('filter', ['all', '0', '1', '2', '2+', '3', 'trusted']);
       const email = params.choice('email', ['', 'bound', 'unbound']);
       const active = params.choice('active', ['', 'week', 'month', 'idle']);
       const sort = params.choice('sort', ['seen', 'latest', 'oldest', 'works', 'votes']);
       const now = Date.now();
       let rows = adminService.members(auth.list(), viewer).filter(user => (!params.q || wordsIn(params.q, `${user.name} ${user.nickname ?? ''}`)) &&
         (!email || user.emailVerified === (email === 'bound')) && (!active || (() => { const days = user.lastSeenAt ? (now - Date.parse(user.lastSeenAt)) / 86400000 : Infinity; return active === 'week' ? days <= 7 : active === 'month' ? days <= 30 : days > 30; })()));
-      const inFilter = (user, value) => value === 'all' || (value === 'trusted' ? user.trusted : user.level === Number(value));
+      const inFilter = (user, value) => value === 'all' || (value === 'trusted' ? user.trusted
+        : value === '2+' ? user.questionReview : user.level === Number(value) && !user.questionReview);
       const scopeTotal = rows.length;
-      const filterCounts = Object.fromEntries(['all', '0', '1', '2', '3', 'trusted'].map(value => [value, rows.filter(user => inFilter(user, value)).length]));
+      const filterCounts = Object.fromEntries(['all', '0', '1', '2', '2+', '3', 'trusted'].map(value => [value, rows.filter(user => inFilter(user, value)).length]));
       rows = rows.filter(user => inFilter(user, filter));
       const totalWorks = user => Object.values(user.works).reduce((a, b) => a + b, 0);
       rows.sort((a, b) => sort === 'seen' ? (Date.parse(b.lastSeenAt) || 0) - (Date.parse(a.lastSeenAt) || 0) : sort === 'works' ? totalWorks(b) - totalWorks(a) : sort === 'votes' ? b.votes - a.votes : (sort === 'oldest' ? 1 : -1) * (Date.parse(a.createdAt) - Date.parse(b.createdAt)));

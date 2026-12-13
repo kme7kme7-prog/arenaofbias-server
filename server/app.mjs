@@ -51,7 +51,7 @@ import { registerShow1Guess } from './show1/guess.mjs';
 import { registerGuessRooms } from './show1/guess-room-http.mjs';
 import { turnstileEnabled, turnstileSiteKey, verifyTurnstile } from './turnstile.mjs';
 import { createReadGuard } from './read-guard.mjs';
-import { isSenior, isStaff, levelOf, requireContributor, canSkipEmail } from './roles.mjs';
+import { isSenior, isStaff, levelOf, requireContributor, canSkipEmail, canReviewQuestions } from './roles.mjs';
 import { createRestricted, seesRestricted } from './restricted.mjs';
 
 const foldScript = readFileSync(new URL('./fold.js', import.meta.url));
@@ -221,13 +221,14 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
 
   const signedIn = (ctx) => {
     const user = ctx.user ?? fail(401, '请先登录');
-    ctx.permission ??= { id: user.id, role: user.role, level: levelOf(user) };
+    ctx.permission ??= { id: user.id, role: user.role, level: levelOf(user), reviewer: canReviewQuestions(user) };
     return user;
   };
   const privateBeforeSend = (ctx) => ctx.permission ? () => {
     const current = auth.userFrom(ctx.req);
     if (!current || current.id !== ctx.permission.id) fail(401, '登录状态已变化，请重新载入');
-    if (current.role !== ctx.permission.role || levelOf(current) !== ctx.permission.level) fail(403, '账号权限已变化，请重新载入');
+    if (current.role !== ctx.permission.role || levelOf(current) !== ctx.permission.level
+      || canReviewQuestions(current) !== ctx.permission.reviewer) fail(403, '账号权限已变化，请重新载入');
   } : undefined;
   const emailBound = (ctx) => {
     const user = signedIn(ctx);
@@ -236,6 +237,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   };
   const adminOnly = (ctx) => (isSenior(signedIn(ctx)) ? ctx.user : fail(403, '仅高级管理员可以操作'));
   const staffOnly = (ctx) => (isStaff(signedIn(ctx)) ? ctx.user : fail(403, '仅管理员可以操作'));
+  const reviewerOnly = (ctx) => (canReviewQuestions(signedIn(ctx)) ? ctx.user : fail(403, '仅审题管理员和高级管理员可以操作'));
   const publicList = (works, viewer) => works.map((work) => library.toPublic(work, viewer));
   const batchDecision = (body, statuses, reasonRequired) => {
     if (!body || typeof body !== 'object' || !statuses.includes(body.status)) fail(400, '审核结果无效');
@@ -353,7 +355,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
         content: uploads.filter((work) => work.moderation.status === 'review').length,
         autoRejected: uploads.filter((work) => work.moderation.status === 'rejected' && work.moderation.source !== 'human').length,
         injected: uploads.filter((work) => work.moderation.categories?.includes('prompt-injection')).length,
-        questions: isSenior(user) ? questions.pendingCount() : 0,
+        questions: canReviewQuestions(user) ? questions.pendingCount() : 0,
       } : null;
   }
   const buildPools = (includeTrial) => createSharedRead({ revision: activityRevision, read: async () => {
@@ -598,14 +600,14 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     })) };
   });
   adminOn('POST', '/api/questions/:id/moderation', async (ctx) => {
-    const admin = adminOnly(ctx);
+    const admin = reviewerOnly(ctx);
     limit.write(admin.id);
     const question = questions.review(admin, ctx.params.id, await adminJson(ctx));
     arena.invalidate();
     return { question };
   }, '/questions/:id/moderation');
   adminOn('POST', '/api/admin/questions/batch-moderation', async (ctx) => {
-    const admin = adminOnly(ctx);
+    const admin = reviewerOnly(ctx);
     limit.write(admin.id);
     const body = await adminJson(ctx);
     batchDecision(body, ['approved', 'rejected'], 'rejected');
@@ -894,7 +896,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     limit.write(admin.id);
     const body = await adminJson(ctx);
     const user = auth.setRole(admin, ctx.params.id, body.level ?? String(body.role ?? ''));
-    library.audit(admin, 'role', null, `${user.name} → Lv${user.level}`);
+    library.audit(admin, 'role', null, `${user.name} → Lv${user.level}${user.questionReview ? '+' : ''}`);
     return { user };
   });
 
@@ -1232,7 +1234,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     const result = qualification.submit(user, ctx.params.id);
     // Passing this action intentionally upgrades the same member, so its own
     // successful response is checked against the resulting authorized level.
-    ctx.permission = { id: user.id, role: result.user.role, level: result.user.level };
+    ctx.permission = { id: user.id, role: result.user.role, level: result.user.level, reviewer: false };
     return result;
   });
   adminOn('GET', '/api/admin/qualification', ctx => qualification.adminInfo(adminOnly(ctx)));

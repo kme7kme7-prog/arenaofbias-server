@@ -1,3 +1,8 @@
+## 2026-12-13 · Lv2+ 审题管理员（已授权提交、推送并上线）
+
+- Lv2 与 Lv3 之间新增 Lv2+：普通管理员加题目审核（通过、拒绝待审题目，含批量），不能编辑、删除或改判。数据库只增迁移 v64 `users.question_review`；接口里等级仍为 2，另带 `questionReview`。
+- check 228/0、全量 741/741。本节写于提交前，部署与账号授予结果以服务器回执 `/root/aob-question-reviewer-20261213/` 和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-12-13-question-reviewer-wsnxxxs.md)
+
 ## 2026-12-12 · Persistent 思考强度（已授权提交上线）
 
 投稿接受 persistent 并保存为 Persistent，目录接口、管理端编辑与筛选同步。[验证记录](docs/archive/2026-12-12-persistent-wsnxxxs.md)

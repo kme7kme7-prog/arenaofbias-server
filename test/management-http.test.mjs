@@ -478,3 +478,26 @@ test('resubmission compressed responses keep the owner send guard on success and
     } });
   }
 });
+
+test('Lv2+ reviews waiting questions and nothing else reserved for senior administrators', async () => fixture(async ({ platform, call, moderator, admin }) => {
+  const created = (await call('/api/admin/questions', 'admin', { title: 'Waiting', summary: 'Waiting summary', prompt: 'Waiting prompt', category: '建模', domains: ['化学'], templates: ['static'] })).data.question;
+  const second = (await call('/api/admin/questions', 'admin', { title: 'Second', summary: 'Second summary', prompt: 'Second prompt', category: '建模', domains: ['化学'], templates: ['static'] })).data.question;
+  const decide = (id, status) => call(`/api/questions/${id}/moderation`, 'moderator', { status, reason: 'reason' });
+  assert.equal((await decide(created.id, 'approved')).status, 403);
+  const set = await call(`/api/admin/users/${moderator.id}/role`, 'admin', { level: '2+' });
+  assert.deepEqual([set.data.user.level, set.data.user.role, set.data.user.questionReview], [2, 'moderator', true]);
+  assert.equal((await call('/api/review?panel=default', 'moderator')).data.panel, 'questions');
+  assert.equal((await call('/api/review?panel=works', 'moderator')).data.counts.questions, 2);
+  assert.equal((await decide(created.id, 'approved')).status, 200);
+  assert.equal((await decide(created.id, 'rejected')).status, 403, 'a decided question stays with senior administrators');
+  const batch = await call('/api/admin/questions/batch-moderation', 'moderator', { status: 'rejected', reason: 'reason', ids: [second.id] });
+  assert.equal(batch.data.results[0].ok, true, JSON.stringify(batch.data));
+  assert.equal((await call('/api/review?panel=catalog', 'moderator')).status, 403);
+  assert.equal((await call(`/api/admin/questions/${created.id}`, 'moderator')).status, 403);
+  assert.equal((await call(`/api/admin/questions/${created.id}/meta`, 'moderator', { title: 'Edited' })).status, 403);
+  const members = async filter => (await call(`/api/admin/users?page=1&filter=${encodeURIComponent(filter)}`)).data.users.map(u => u.name);
+  assert.deepEqual([await members('2+'), await members('2')], [['moderator'], []]);
+  await call(`/api/admin/users/${moderator.id}/role`, 'admin', { level: 2 });
+  assert.equal((await call('/api/review?panel=questions', 'moderator')).status, 403);
+  assert.equal(platform.auth.byId(moderator.id).question_review, 0);
+}));

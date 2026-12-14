@@ -163,11 +163,16 @@ test('catalog immediately follows question/work visibility, moderation, profiles
       assert.equal(Object.hasOwn(work, key), false, key);
     assert.equal(work.files, 1);
   });
+  const other = await verifiedUser(platform.auth, 'other');
+  let cookie;
+  platform.auth.startSession({ setHeader: (_name, value) => { cookie = value.split(';')[0]; } }, other.id);
   const activity = await call('/api/activity', { who: 'member' });
   assert.equal(activity.status, 200);
   assert.equal(activity.headers.get('cache-control'), 'no-store');
   assert.equal(activity.data.workAccess.find(item => item.id === id).mine, true);
   assert.equal(activity.data.workAccess.find(item => item.id === id).arena.state, 'in_pool');
+  const peer = await call('/api/activity', { headers: { cookie } });
+  assert.deepEqual(peer.data.workAccess.find(item => item.id === id), { task: 'one', id, mine: false });
   assert.equal(Object.hasOwn(activity.data, 'works'), false);
   assert.deepEqual((await call('/api/activity')).data.workAccess, [], 'anonymous activity does not repeat per-work access flags');
   const legacy = await call('/api/bootstrap', { who: 'member' });
@@ -263,6 +268,34 @@ test('activity rebuilds after withdrawal during an in-flight shared pool calcula
     const results = await Promise.all([call('/api/activity'), call('/api/activity', { who: 'admin' })]);
     for (const result of results) { assert.equal(result.status, 200); assert.equal(result.data.arena.one.works, 0); }
   } finally { platform.library.eligible = eligible; }
+}));
+
+test('activity shares only public computations and drops them on the relevant writes', async () => fixture(async ({ platform, call, member, admin }) => {
+  await call('/api/activity');
+  await platform.featured.drain();
+  const builds = { read: 0, reactionCounts: 0, memberAccessIndex: 0 };
+  for (const [object, name] of [[platform.featured, 'read'], [platform.library, 'reactionCounts'], [platform.library, 'memberAccessIndex']]) {
+    const original = object[name];
+    object[name] = function (...args) { builds[name]++; return original.apply(this, args); };
+  }
+  platform.library.setFaceSettings(admin, 'one', 'pack', { show_gallery: true });
+  const activity = async who => (await call('/api/activity', { who })).data;
+  await Promise.all([activity(), activity('member'), activity('member')]);
+  assert.deepEqual(builds, { read: 1, reactionCounts: 1, memberAccessIndex: 1 });
+  platform.library.react(member, 'one', 'pack', EMOJIS[0]);
+  const anon = await activity(), personal = await activity('member');
+  assert.deepEqual(anon.reactions.mine, {});
+  assert.equal(anon.reactions.counts['one/pack'][EMOJIS[0]], 1);
+  assert.deepEqual(personal.reactions.mine['one/pack'], [EMOJIS[0]]);
+  assert.deepEqual(builds, { read: 1, reactionCounts: 2, memberAccessIndex: 1 });
+  platform.db.exec("UPDATE featured_refreshes SET day = day WHERE task_id = 'one'");
+  await activity();
+  assert.equal(builds.read, 2);
+  platform.library.setFaceSettings(admin, 'one', 'pack', { show_gallery: false });
+  const hidden = await activity('member');
+  assert.deepEqual(hidden.reactions, { counts: {}, mine: {} });
+  assert.deepEqual(hidden.workAccess, []);
+  assert.equal(builds.memberAccessIndex, 2);
 }));
 
 test('activity shares one upload read for staff access and review counts', async () => fixture(async ({ platform, call }) => {

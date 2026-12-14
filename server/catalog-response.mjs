@@ -33,15 +33,16 @@ export function createMetricsRevision(db) {
 // Writes that change the public activity block (votes, reactions, featured picks).
 // A separate counter, so a vote does not throw away the catalog's work DTOs.
 export function createActivityRevision(db) {
-  db.exec('CREATE TEMP TABLE activity_revision (revision INTEGER NOT NULL); INSERT INTO activity_revision VALUES (0);');
+  db.exec('CREATE TEMP TABLE activity_revision (revision INTEGER, reactions INTEGER, featured INTEGER); INSERT INTO activity_revision VALUES (0, 0, 0);');
   for (const table of ['votes', 'reactions', 'featured_picks', 'featured_refreshes']) {
+    const extra = table === 'votes' ? '' : table === 'reactions' ? ', reactions = reactions + 1' : ', featured = featured + 1';
     for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
       db.exec(`CREATE TEMP TRIGGER activity_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table}
-        BEGIN UPDATE activity_revision SET revision = revision + 1; END;`);
+        BEGIN UPDATE activity_revision SET revision = revision + 1${extra}; END;`);
     }
   }
-  const revision = db.prepare('SELECT revision FROM activity_revision');
-  return () => String(revision.get().revision);
+  const revision = db.prepare('SELECT * FROM activity_revision');
+  return () => revision.get();
 }
 
 export function createSolveStatusRevision(db) {

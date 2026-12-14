@@ -9,7 +9,11 @@ export function createCatalogRevision(db) {
   for (const table of [...tables, 'users']) {
     for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
       const change = table === 'users' && event === 'UPDATE' ? 'UPDATE OF name, nickname, avatar, role' : event;
-      db.exec(`CREATE TEMP TRIGGER catalog_${table}_${event.toLowerCase()} AFTER ${change} ON main.${table}
+      // The initial private upload with moderation disabled affects only the
+      // owner's queue and staff review. Every later UPDATE still invalidates.
+      const when = table === 'works' && event === 'INSERT'
+        ? `WHEN NOT (NEW.status = 'unverified' AND NEW.show_arena = 0 AND NEW.moderation = '{"status":"legacy"}')` : '';
+      db.exec(`CREATE TEMP TRIGGER catalog_${table}_${event.toLowerCase()} AFTER ${change} ON main.${table} ${when}
         BEGIN UPDATE catalog_revision SET revision = revision + 1; END;`);
     }
   }

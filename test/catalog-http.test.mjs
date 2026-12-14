@@ -149,13 +149,24 @@ test('catalog immediately follows question/work visibility, moderation, profiles
   const draft = await call('/api/drafts?task=one&name=work.html', { who: 'member', method: 'POST', raw: true,
     body: '<!doctype html><h1>Uploaded work</h1>' });
   assert.equal(draft.status, 200, draft.text);
+  const before = (await call('/api/activity', { who: 'admin' })).data.review.unverified;
+  await platform.featured.drain();
+  const totals = platform.arena.totals();
+  await totals;
   const submitted = await call('/api/works', { who: 'member', method: 'POST', body: {
     draftId: draft.data.draft.id, confirmed: true, title: 'Upload', modelId: 'model', effort: 'Default',
     providerId: 'official', harnessOther: 'Test', generationMode: 'single-turn', humanIntervention: 'none',
   } });
   assert.equal(submitted.status, 200, submitted.text);
   const id = submitted.data.work.id;
+  assert.equal(platform.arena.totals(), totals, 'a private pending upload must not trigger another full ballot scan');
+  const pending = await call('/api/activity', { who: 'admin' });
+  assert.equal(pending.data.review.unverified, before + 1);
+  assert.equal(pending.data.workAccess.some(item => item.id === id), false);
+  assert.equal((await call('/api/session', { who: 'member' })).data.me.pending, 1);
+  assert.equal((await call('/api/catalog', { headers: { 'if-none-match': current.headers.get('etag') } })).status, 304);
   assert.equal((await call('/api/works/one/' + id + '/review', { who: 'admin', method: 'POST', body: { status: 'verified' } })).status, 200);
+  assert.notEqual(platform.arena.totals(), totals, 'verification must refresh ballot eligibility immediately');
   await changed(value => {
     const work = value.works.find(item => item.id === id);
     assert.ok(work);

@@ -708,9 +708,10 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     limit.write(user.id);
     const body = await readJson(ctx.req, 6 * 1024 * 1024);
     checkDatapack(ctx, library.draftTask(String(body.draftId ?? '')));
+    const before = catalogRevision();
     const work = library.submit(user, body);
     queueWork(work);
-    arena.invalidate();
+    if (catalogRevision() !== before) arena.invalidate();
     return { work: library.toPublic(work, user) };
   });
 

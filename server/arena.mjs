@@ -18,6 +18,7 @@ import { fail, HttpError } from './http.mjs';
 import { rankEntries, rankWorks } from './ranking.mjs';
 import { createCurated } from './curated-boards.mjs';
 import { createLeaderboardCache } from './leaderboard-cache.mjs';
+import { createSharedRead } from './shared-read.mjs';
 import { startLeaderboardWarmup } from './leaderboard-warmup.mjs';
 import { generationOf } from './generation.mjs';
 import { isTextTask, isAiJudgedTask, isTrialTask } from './categories.mjs';
@@ -130,6 +131,7 @@ export function createArena({ db, catalog, library, limits, random = Math.random
   const seniorV3Families = createLeaderboardCache();
   const guidedCache = new Map();
   let readRevision = null;
+  let totalsRevision = 0;
   let warmup = null;
   const invalidate = ({ votesOnly = false, task = null } = {}) => {
     cache = new Map();
@@ -138,6 +140,7 @@ export function createArena({ db, catalog, library, limits, random = Math.random
     else matchRatings.clear();
     seniorV3Families.clear();
     if (!votesOnly) {
+      totalsRevision++;
       publishedBoards.clear();
       publishedV3Families.clear();
     }
@@ -302,6 +305,17 @@ export function createArena({ db, catalog, library, limits, random = Math.random
     void pending.catch(() => { if (activeCache.get(cacheKey) === pending) activeCache.delete(cacheKey); });
     return pending;
   }
+
+  // Only the activity display may lag new ballots. Retractions, corrections and
+  // changes to the visible catalog must also supersede any in-flight count.
+  const activityTotals = createSharedRead({
+    revision: () => {
+      currentRevision(catalog.snapshot());
+      return totalsRevision;
+    },
+    ttl: 30_000,
+    read: () => totals(),
+  });
 
   function rankOffThread(votes, by, rankedEntryCount, diminishVoterWeight = false, scoring = 2) {
     if (by === 'work' && rankedEntryCount <= RANK_WORKER_ENTRY_THRESHOLD)
@@ -636,6 +650,7 @@ export function createArena({ db, catalog, library, limits, random = Math.random
     },
     async close() { await warmup?.close(); },
     totals,
+    activityTotals,
     workScores,
     poolStats,
     poolModels,

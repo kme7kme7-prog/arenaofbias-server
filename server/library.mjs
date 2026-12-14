@@ -785,6 +785,17 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
         ...(!work.curated && viewer && (viewer.id === work.ownerId || isStaff(viewer)) ? { arena: arenaState(work) } : {}) };
     },
 
+    // Only public rows enter this index. Select owner fields for the current
+    // member at read time, without retaining the upload records or viewer.
+    memberAccessIndex(snapshot) {
+      const rows = this.allWorks({ snapshot }).filter(work => visibleTo(work)).map(work => ({
+        ownerId: work.ownerId, base: this.access(work, null),
+        arena: !work.curated && work.ownerId ? arenaState(work) : null,
+      }));
+      return id => rows.map(({ ownerId, base, arena }) => id && ownerId === id
+        ? { ...base, mine: true, ...(arena ? { arena } : {}) } : base);
+    },
+
     metricsSnapshot: () => workMetrics.snapshot(),
     toPublic(work, viewer, { admin = false, preview = true, includeAuthorId = false } = {}) {
       work = withDisplay(work);
@@ -1536,7 +1547,7 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
       return { counts: reactionsOf(taskId, id), mine };
     },
 
-    reactionSummary(user, site = 'show2') {
+    reactionCounts(user, site = 'show2') {
       return catalog.withSnapshot(() => {
         const visibility = new Map();
         const shown = (row) => {
@@ -1549,10 +1560,16 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
         };
         const counts = {};
         for (const row of q.reactionCounts.all()) if (shown(row)) (counts[`${row.task_id}/${row.work_id}`] ??= {})[row.emoji] = row.n;
-        const mine = {};
-        if (user) for (const row of q.myReactions.all(user.id)) if (shown(row)) (mine[`${row.task_id}/${row.work_id}`] ??= []).push(row.emoji);
-        return { counts, mine };
+        return counts;
       });
+    },
+    reactionSummary(user, site = 'show2', counts = this.reactionCounts(user, site)) {
+      const mine = {};
+      if (user) for (const row of q.myReactions.all(user.id)) {
+        const key = `${row.task_id}/${row.work_id}`;
+        if (Object.hasOwn(counts, key)) (mine[key] ??= []).push(row.emoji);
+      }
+      return { counts, mine };
     },
 
     pendingCount: (userId) => q.pendingOf.get(userId).n,

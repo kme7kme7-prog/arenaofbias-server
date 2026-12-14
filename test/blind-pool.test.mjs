@@ -77,9 +77,12 @@ test('a counted ballot refreshes its task fit and aggregate totals while preserv
     const first = await f.arena.createMatch(user, 'one');
     await f.arena.createMatch(user, 'two');
     assert.equal((await f.arena.totals()).votes, 2);
+    assert.equal((await f.arena.activityTotals()).votes, 2);
     const before = new Map(lookups);
 
     assert.equal(voteAfterViewing(f, user, first.id, 'tie').counted, true);
+    assert.equal((await f.arena.activityTotals()).votes, 2, 'the display shares the previous count across votes');
+    assert.deepEqual(lookups, before, 'a display read must not rescan ballots on every vote');
     await f.arena.createMatch(user, 'two');
     assert.equal(lookups.get('two'), before.get('two'));
     await f.arena.createMatch(user, 'one');
@@ -90,6 +93,7 @@ test('a counted ballot refreshes its task fit and aggregate totals while preserv
     const beforeRevision = lookups.get('two');
     await f.arena.createMatch(user, 'two');
     assert.ok(lookups.get('two') > beforeRevision);
+    assert.equal((await f.arena.activityTotals()).votes, 3, 'visibility revisions supersede the display interval');
   } finally { f.close(); }
 });
 

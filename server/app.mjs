@@ -303,7 +303,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     return works;
   }
   const withoutMine = ({ mine, ...item }) => item;
-  const activityRevision = () => `${catalog.snapshot().version}|${catalogRevision()}`;
+  const activityRevision = () => `${catalog.snapshot().version}|${catalogRevision()}|${restricted.revision()}`;
   const buildCatalog = (includeTrial) => createCatalogResponse(db, catalog, async (snapshot) => ({
     ...versionInfo(snapshot), serverVersion, providers: snapshot.providers(), domains: includeTrial ? GUIDED_DOMAINS : DOMAINS, domainGroups: includeTrial ? GUIDED_DOMAIN_GROUPS : DOMAIN_GROUPS,
     site: siteInfo(), works: (await galleryList(null, snapshot, { includeTrial })).map(withoutMine),
@@ -358,7 +358,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
         questions: canReviewQuestions(user) ? questions.pendingCount() : 0,
       } : null;
   }
-  const buildPools = (includeTrial) => createSharedRead({ revision: activityRevision, read: async () => {
+  const buildPools = (includeTrial) => createSharedRead({ revision: activityRevision, ttl: 30_000, read: async () => {
     const snapshot = catalog.snapshot();
     const pools = new Map(), arenaStats = {};
     for (const task of catalog.withSnapshot(() => catalog.tasks())) {
@@ -374,23 +374,46 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   } });
   const publicPools = buildPools(false);
   const guidedPools = buildPools(true);
+  const activityChanges = createActivityRevision(db);
+  // One synchronous value per scope. No session or personalized response is cached.
+  function memoizeRevision() {
+    let cached;
+    return (key, read) => {
+      if (cached?.key !== key) cached = { key, value: read() };
+      return cached.value;
+    };
+  }
+  const featuredFor = memoizeRevision();
+  const publicCounts = memoizeRevision();
+  const seniorCounts = memoizeRevision();
+  const memberIndex = memoizeRevision();
   async function activity(user, { includeTrial = false } = {}) {
     for (;;) {
       const revision = activityRevision();
-      const { snapshot, pools, arenaStats } = await (includeTrial ? guidedPools() : publicPools());
-      const totals = await arena.totals(snapshot);
+      const [{ snapshot, pools, arenaStats }, totals] = await Promise.all([
+        includeTrial ? guidedPools() : publicPools(), arena.activityTotals(),
+      ]);
+      if (activityRevision() !== revision) continue;
       const result = catalog.withSnapshot(() => {
-        // Access flags and staff review counts use the same fresh rows within
-        // this synchronous batch; nothing is retained across requests or awaits.
-        const uploads = user ? library.uploads(user) : [];
-        const works = user ? library.allWorks({ uploads, snapshot, viewer: user }) : [];
+        const changes = activityChanges();
+        const countsFor = seesRestricted(user) ? seniorCounts : publicCounts;
+        const counts = countsFor(`${revision}|${changes.reactions}`, () => library.reactionCounts(user));
+        const picks = featuredFor(`${revision}|${changes.featured}|${new Date().toDateString()}`, () => featured.read());
+        let workAccess = [], staffReview = null;
+        if (isStaff(user)) {
+          const uploads = library.uploads(user);
+          const works = library.allWorks({ uploads, snapshot, viewer: user });
+          workAccess = works.filter(work => library.visibleTo(work, 'show2')).map(work => library.access(work, user));
+          staffReview = review(user, uploads, works);
+        } else if (user) {
+          const access = memberIndex(revision, () => library.memberAccessIndex(snapshot));
+          workAccess = access(user.id);
+        }
         return {
-          ...versionInfo(snapshot), reactions: library.reactionSummary(user), arena: arenaStats,
+          ...versionInfo(snapshot), reactions: library.reactionSummary(user, 'show2', counts), arena: arenaStats,
           // Shared pools are public; a senior's pin list also offers restricted models.
           ...(isSenior(user) ? { arenaModels: arena.poolModels(seesRestricted(user) ? null : pools, user, includeTrial) } : {}),
-          featured: featured.read(), totals,
-          workAccess: works.filter((work) => library.visibleTo(work, 'show2')).map((work) => library.access(work, user)),
-          review: review(user, uploads, works),
+          featured: picks, totals, workAccess, review: staffReview,
         };
       });
       if (activityRevision() === revision) return result;
@@ -406,10 +429,9 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   }
   // Signed-out bootstrap is the same for everyone, so it is built once per generation.
   // Signed-in requests never touch it. private keeps CDNs from storing it.
-  const bootstrapActivity = createActivityRevision(db);
   const anonymousBootstrap = (lite, includeTrial = false) => createSharedJson({
-    strict: () => `${catalog.snapshot().version}|${catalogRevision()}${includeTrial ? `|${solveStatusRevision()}|${curated.revision()}` : ''}|${capturer.available}|${moderator.enabled}`,
-    loose: bootstrapActivity,
+    strict: () => `${activityRevision()}${includeTrial ? `|${solveStatusRevision()}|${curated.revision()}` : ''}|${capturer.available}|${moderator.enabled}`,
+    loose: () => String(activityChanges().revision),
     read: () => bootstrap(null, { lite, includeTrial }),
     ttl: config.bootstrapCacheMs ?? 15_000,
     cacheControl: 'private, no-cache',

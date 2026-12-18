@@ -40,11 +40,22 @@ export function manualCorrections(db) {
   return result;
 }
 
+// A registry ID change is independent of whether a ballot can follow a work edit.
+// Keep the chosen snapshot or correction intact, including its original effort and digest.
+export function resolveRetiredModel(identity, snapshot) {
+  if (!identity?.modelId) return identity;
+  const replacement = snapshot?.model?.(identity.modelId)?.replacedBy;
+  const model = replacement && snapshot.model(replacement);
+  if (!model || model.replacedBy) return identity;
+  const next = { ...identity, modelId: model.id, modelName: model.name, vendor: model.vendor };
+  return { ...next, modelKey: modelKey(next), configKey: entityKey(next) };
+}
+
 export function voteAttribution(row, side, identity, correction, work, snapshot, manual) {
   if (correction) {
     const explicit = correction.manual === true ? correction : manual.get(`${row.id}/${side}`);
-    if (explicit) return explicit;
+    if (explicit) return resolveRetiredModel(explicit, snapshot);
   }
   const digest = work?.curated ? snapshot?.entryDigest(work) : work?.digest;
-  return currentAttribution(identity, work, digest) ?? identity;
+  return resolveRetiredModel(currentAttribution(identity, work, digest) ?? identity, snapshot);
 }

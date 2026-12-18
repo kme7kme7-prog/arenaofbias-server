@@ -24,7 +24,7 @@ import { generationOf } from './generation.mjs';
 import { isTextTask, isAiJudgedTask, isTrialTask } from './categories.mjs';
 import { isSenior, isStaff, levelOf } from './roles.mjs';
 import { checkTiming, minimumViewingTimes, timing } from './arena-voter-state.mjs';
-import { manualCorrections, voteAttribution, votesBeforeTaskMove } from './vote-attribution.mjs';
+import { manualCorrections, resolveRetiredModel, voteAttribution, votesBeforeTaskMove } from './vote-attribution.mjs';
 import { ALL_WORKS, createRestricted, seesRestricted } from './restricted.mjs';
 import { ASPECTS, pickAspect, publicAspect, trialScores } from './aspects.mjs';
 
@@ -913,8 +913,10 @@ export function createArena({ db, catalog, library, limits, random = Math.random
       const hidden = (work) => !seesRestricted(user) && restricted.isRestrictedWork(work);
       const ballots = [];
       for (const row of q.trialVotes.all()) {
-        const a = fromIdentity(row.a_identity), b = fromIdentity(row.b_identity);
-        if (!a || !b || hidden(a) || hidden(b)) continue;
+        const left = fromIdentity(row.a_identity), right = fromIdentity(row.b_identity);
+        if (!left || !right || hidden(left) || hidden(right)) continue;
+        const a = resolveRetiredModel(left, snapshot), b = resolveRetiredModel(right, snapshot);
+        if (hidden(a) || hidden(b)) continue;
         ballots.push({ a, b, choice: row.choice, aspectId: row.aspect_id, aspectChoice: row.aspect_choice, userId: row.user_id, createdAt: row.created_at, aspectOrder: row.aspect_order });
       }
       const result = { by, ...trialScores(ballots, keyOf, (work) => {

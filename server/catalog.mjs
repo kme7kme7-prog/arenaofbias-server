@@ -80,7 +80,12 @@ function readSnapshot(root) {
     tasks() { return [...tasks.values()]; },
     tags() { return [...new Set(data.tasks.flatMap((task) => task.tags ?? []))]; },
     model(id) { return models.get(id) ?? null; },
-    modelNamed(name) { return modelsByName.get(modelNameKey(name)) ?? null; },
+    modelNamed(name) {
+      // A pasted legacy ID can compact to a different model's public name.
+      const exact = models.get(String(name ?? '').normalize('NFKC').trim().toLowerCase());
+      if (exact?.replacedBy) return models.get(exact.replacedBy) ?? null;
+      return modelsByName.get(modelNameKey(name)) ?? null;
+    },
     models() { return data.models; },
     harness(id) { return harnesses.get(id) ?? null; },
     harnesses() { return [...harnesses.values()]; },

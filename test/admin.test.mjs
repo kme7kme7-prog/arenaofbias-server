@@ -236,7 +236,7 @@ test('uploads default blank titles from resolved models and efforts and truncate
 }));
 
 test('retired model IDs and names resolve to the current model on upload', async () => withPlatform(async ({ call }) => {
-  for (const model of [{ modelId: 'retired-model' }, { modelName: '旧模型' }]) {
+  for (const model of [{ modelId: 'retired-model' }, { modelName: 'retired-model' }, { modelName: '旧模型' }]) {
     const draft = await call('voter', 'POST', '/api/drafts?task=one&name=work.html', html, true);
     assert.equal(draft.status, 200);
     const saved = await call('voter', 'POST', '/api/works', {

@@ -33,6 +33,25 @@ test('model names compact punctuation without confusing versions or changing x: 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('pasted retired IDs follow their replacement before punctuation is stripped', () => {
+  const root = mkdtempSync(join(tmpdir(), 'retired-model-'));
+  try {
+    const models = [{ id: 'example-6.2-sol-official', name: 'Example-6.2 Sol' },
+      { id: 'example-6.2-sol-gray', name: 'Example-6.2 Sol（灰度）' }];
+    const retired = { id: 'example-6.2-sol', name: '旧 ID', replacedBy: models[1].id };
+    writeFileSync(join(root, 'data.json'), JSON.stringify({ models, modelPool: [retired], tasks: [] }));
+    const catalog = createCatalog(root);
+    assert.equal(catalog.model(retired.id).replacedBy, models[1].id);
+    for (const input of [retired.id, ' ＥＸＡＭＰＬＥ-6.2-SOL ', models[1].name]) {
+      assert.equal(catalog.modelNamed(input)?.id, models[1].id);
+    }
+    for (const input of [models[0].name, 'example 6.2 sol', 'example62sol']) {
+      assert.equal(catalog.modelNamed(input)?.id, models[0].id);
+    }
+    assert.equal(catalog.modelNamed('example-6.3-sol'), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('duplicate report lists a stored unregistered work with only effective ballots and leaves the database intact', () => {
   const root = mkdtempSync(join(tmpdir(), 'model-duplicates-'));
   const dist = pack(root), file = join(root, 'platform.db');

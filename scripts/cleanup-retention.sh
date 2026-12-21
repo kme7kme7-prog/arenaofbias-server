@@ -11,8 +11,10 @@
 #   - 符号链接 → 不删（也不跟随）
 #   - /root/backup-*、/root/ops-guard、/root 本身、当前线上目录（见 PROTECT）→ 永不删除
 # 策略：
-#   /www/wwwroot  gallery.prev* / gallery.before-* / show1-dist.prev*(+bak-*) / arenaofbias-home.prev*
-#                 各组至少保留最新 5 份，且 14 天内的一律不删；活动回滚名 *.prev 永不删除
+#   /www/wwwroot  gallery / show1-dist / arenaofbias-home 的旧副本，每站只留 2 份：
+#                 活动回滚名 *.prev（永不删除）加最新的 1 份其他副本，不设保留天数
+#   /root/backups guided-trial-prev-* 只留最新 2 份
+#   /root/aob-*/stage、stage-*  构建暂存目录，超过 3 天删除（作业目录里的其他内容不动）
 #   /root/aob-*   发布作业目录（aob-server-*、aob-*-pr*、aob-performance*、aob-dualwrite*、aob-release*、
 #                 aob-static-rel*、aob-retry-*、aob-approve-*、aob-*-release*）永不自动删除；
 #                 其他非豁免目录至少保留最新 10 个，且只删 30 天以上的
@@ -21,7 +23,7 @@ set -uo pipefail
 
 DRY_RUN="${DRY_RUN:-0}"
 WWW=/www/wwwroot
-WWW_KEEP=5; WWW_MIN_AGE_DAYS=14
+WWW_KEEP=1; STAGE_MAX_AGE_DAYS=3
 ROOT_KEEP=10; ROOT_MIN_AGE_DAYS=30
 
 PROTECT=(
@@ -65,15 +67,28 @@ prune_wwwroot() {
     dirs+=("$d")
   done < <(cd "$WWW" && ls -dt $@ 2>/dev/null)
   for ((i = keep; i < ${#dirs[@]}; i++)); do
-    older_than_days "$WWW/${dirs[$i]}" "$age" && safe_rm "$WWW/${dirs[$i]}"
+    { [ "$age" = 0 ] || older_than_days "$WWW/${dirs[$i]}" "$age"; } && safe_rm "$WWW/${dirs[$i]}"
   done
 }
 
-prune_wwwroot "$WWW_KEEP" "$WWW_MIN_AGE_DAYS" gallery.prev 'gallery.prev*'
-prune_wwwroot "$WWW_KEEP" "$WWW_MIN_AGE_DAYS" '' 'gallery.before-*'
-prune_wwwroot "$WWW_KEEP" "$WWW_MIN_AGE_DAYS" show1-dist.prev 'show1-dist.prev*' 'show1-dist.bak-*'
-prune_wwwroot "$WWW_KEEP" "$WWW_MIN_AGE_DAYS" arenaofbias-home.prev 'arenaofbias-home.prev*'
-prune_wwwroot 5 "$WWW_MIN_AGE_DAYS" '' 'arenaofbias-deploy-backups/*'
+prune_wwwroot "$WWW_KEEP" 0 gallery.prev 'gallery.prev*' 'gallery.before-*'
+prune_wwwroot "$WWW_KEEP" 0 show1-dist.prev 'show1-dist.prev*' 'show1-dist.bak-*' 'show1-dist.before-*'
+prune_wwwroot "$WWW_KEEP" 0 arenaofbias-home.prev 'arenaofbias-home.prev*'
+prune_wwwroot 5 14 '' 'arenaofbias-deploy-backups/*'
+
+# 试玩站旧副本：目录名带轮换时间戳，按名称倒序保留最新 2 份
+i=0
+while IFS= read -r d; do
+  i=$((i + 1)); [ "$i" -gt 2 ] && safe_rm "$d"
+done < <(ls -d /root/backups/guided-trial-prev-* 2>/dev/null | sort -r)
+
+# 构建暂存目录：按 ctime 判断（cp -a / rsync -a 会保留旧 mtime，可能误删刚建好的暂存）
+for d in /root/aob-*/stage /root/aob-*/stage-*; do
+  [ -d "$d" ] || continue
+  [ -e "$(dirname "$d")/.keep" ] && { echo "skip(.keep) $d"; continue; }
+  [ -n "$(find "$d" -maxdepth 1 -ctime -"$STAGE_MAX_AGE_DAYS" -print -quit)" ] && continue
+  safe_rm "$d"
+done
 
 # /tmp 部署暂存与截图残留（部署脚本不自动清）——同原版，统一走 safe_rm（支持 .keep / DRY_RUN）
 while IFS= read -r -d '' t; do safe_rm "$t"; done < <(

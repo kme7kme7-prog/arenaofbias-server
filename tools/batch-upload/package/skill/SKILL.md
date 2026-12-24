@@ -2,11 +2,12 @@
 name: Arena 批量上传
 description: >-
   Use when an ordinary moderator wants to batch-upload local work folders to
-  arenaofbias without SSH, via the aob-batch CLI and website confirmation.
+  arenaofbias without SSH, via the aob-batch CLI and a batch upload key (or the
+  legacy website confirmation flow).
 ---
 # Arena 普通管理员本地批量上传
 
-给没有 SSH 的普通管理员：本地每作品一个子目录 → 人在网站确认批次摘要 → CLI 逐件上传。上传结果保持 **未核验 + 待内容审查**，三面关闭，不自动公开。
+给没有 SSH 的普通管理员：本地每作品一个子目录 → 用 `aobk_` 密钥 `auth` 登记直接拿到上传令牌（或人在网站确认批次摘要）→ CLI 逐件上传。上传结果保持 **未核验 + 待内容审查**，三面关闭，不自动公开。
 
 这不是仓库里的 Cursor Skill id `arena`。它随独立压缩包提供。装到 Cursor 或其他 AI 时，用这份文本替换旧包里的同名说明。
 
@@ -22,26 +23,29 @@ description: >-
 1. 选一个允许根目录，把**绝对路径**写进 `~/.config/arenaofbias/batch-root`（普通文件，不要用家目录当允许根）。
 2. 在该根下准备批次目录：每个作品一个子目录，入口 `index.html`；不要放 `.env`、`.git`、`.ssh`、密钥、符号链接或硬链接。
 3. 写 `manifest.json`（只写投稿事实）。作品键不能重复，也不能是 `__proto__`、`constructor`、`prototype`。`pipeline` / `role` / `autoVerify` / `publish` / `show_*` 即使写了也会被丢掉。
-4. **本人**用已登录的普通管理员账号打开 CLI 打印的确认页，对照完整摘要后再点确认。不要让自动化代替人确认。
+4. **密钥免确认（推荐）**：本人用已绑定邮箱的管理员账号登录网站 `/admin/batch.html`，生成一把 `aobk_` 密钥（只显示一次，立即复制）。之后 CLI 执行 `login` 保存，`auth` 登记直接签发上传令牌。若走旧人工确认，则用已登录的普通管理员账号打开 CLI 打印的确认页，对照完整摘要后再点确认。不要让自动化代替人确认。
 
 ## 命令顺序
 
 ```text
+node tools/batch-upload/aob-batch.mjs login
 node tools/batch-upload/aob-batch.mjs plan --dir <允许根内的批次目录>
 node tools/batch-upload/aob-batch.mjs auth --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs upload --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs status --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs cancel --dir <同一目录>
+node tools/batch-upload/aob-batch.mjs logout
 ```
 
+- `login`：从终端隐藏输入一行 `aobk_` 密钥（不回显，不走命令参数和环境变量），存进 OS 凭据库，账户名 `key:upload`。`logout` 删除。
 - `plan`：在本地算摘要，并读取一次 `https://api.arenaofbias.icu/api/catalog` 来核对提示词版本。有 `promptVariants` 的题目必须写版本 id（如 `long`），不要写标签（如 `长提示词`）。读不到题库就停止，不写 `plan.json`。限额是每批 10 件、压缩 100 MiB、解压 300 MiB，单件压缩 30 MiB、解压 150 MiB。写出的 `plan.json` 不跟随符号链接，也不截断意外文件。
-- `auth`：设备码进 OS 凭据库，不进命令参数。终端只显示确认页、确认码和摘要。失败或超时会删掉设备码。
+- `auth`：先读 `key:upload`，带 `Bearer aobk_` 登记，服务器直接返回 `aobb_` 上传令牌并存入凭据库，不打印确认页、不轮询；连到旧服务器时保留旧确认页轮询兼容路径。
 - `upload`：一次一件；断点可重试同作品键；内容变了服务器 409，不覆盖。
 - `status` / `cancel`：只读 `plan.json` 里的批次编号和凭据库里的令牌。作品文件被移走后仍可查询或取消。`cancel` 只取消未提交暂存。
 
 ## 硬规矩（AI 必须遵守）
 
-- 不要把网站 Cookie、dots 令牌或批量上传令牌写进聊天、命令参数、环境变量或日志。
+- 不要把网站 Cookie、dots 令牌、批量上传密钥 `aobk_` 或批量上传令牌写进聊天、命令参数、环境变量或日志。
 - 不要设置 `AOB_BATCH_CATALOG_FILE`。那只给仓库测试替换题库快照；设置后 `plan` 不再读官方题库。
 - 不要扫描允许根以外的路径，不要跟随符号链接，不要读取 `.env` / 密钥文件去“帮忙”。
 - 不要声称可以跳过审核或直接公开；服务端强制 unverified + pending。

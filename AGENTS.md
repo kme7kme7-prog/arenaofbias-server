@@ -15,4 +15,4 @@
 - **线上代码**：不在服务器上直接改源码，不从工作区、暂存目录或手改文件上线；只部署已推送的提交（正式环境须已合并 `main`）。部署前后运行 `scripts/live-drift.mjs`，并记入服务器 `/root/deploy-log.tsv`，做法见 `docs/deploy.md` 第 0 节。
 - **生成物**：`dist/`、`.data/`、`node_modules/`、日志均为本地生成物，不提交、不手动修改。
 - **决策日志**：永不创建 `DECISIONS.md` 或同类决策记录；长期约定集中在本文件，轮次拍板进 `docs/archive/`。
-- **批量投稿**：普通管理员本地批量上传使用独立的 `batch-grant`，默认 `BATCH_UPLOAD` 关闭。它不继承 Cookie 会话的工作人员自动核验，也不接受 dots 令牌。操作说明见 `docs/batch-upload.md`，没有密钥。
+- **批量投稿**：普通管理员本地批量上传使用独立的 `batch-grant`，默认 `BATCH_UPLOAD` 关闭。它不继承 Cookie 会话的工作人员自动核验，也不接受 dots 令牌。已绑定邮箱的管理员可在网站 `/admin/batch.html` 生成一次性 `aobk_` 批量上传密钥，CLI `login` 保存后 `auth` 登记直接签发 `aobb_` 上传令牌，免去每批一次的人工确认；不带密钥的登记仍走旧确认流程。操作说明见 `docs/batch-upload.md`。

@@ -4,7 +4,7 @@ import { closeSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, m
 import { tmpdir as osTmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { authCommand, planCommand, readLocalState, statusCommand, cancelCommand } from '../tools/batch-upload/aob-batch.mjs';
+import { authCommand, loginCommand, logoutCommand, planCommand, readLocalState, statusCommand, cancelCommand } from '../tools/batch-upload/aob-batch.mjs';
 import { loadLiveVariants, variantsByTask } from '../tools/batch-upload/variants.mjs';
 import { MAX_DARWIN_SECRET_BYTES, planCredentialCall } from '../tools/batch-upload/credentials.mjs';
 import { assertVerificationUrl } from '../tools/batch-upload/http.mjs';
@@ -516,4 +516,64 @@ test('HTTP client refuses a redirect that would carry Authorization', async () =
       return { status: 302, headers: { location: 'https://evil.example/collect' }, body: Buffer.alloc(0) };
     },
   }), /redirect_refused/);
+});
+
+test('login stores an upload key and rejects a wrong prefix', async () => {
+  const stored = [];
+  let prompted = '';
+  await loginCommand({
+    assertStore() {},
+    readHidden(prompt) { prompted = prompt; return '  aobk_secret-key  '; },
+    storeSecret(account, secret) { stored.push([account, secret]); },
+  });
+  assert.deepEqual(stored, [['key:upload', 'aobk_secret-key']]);
+  assert.match(prompted, /aobk_/);
+  await assert.rejects(() => loginCommand({
+    assertStore() {},
+    readHidden: async () => 'not-a-key',
+    storeSecret() {},
+  }), /aobk_ 开头/);
+});
+
+test('logout removes the upload key', async () => {
+  const removed = [];
+  await logoutCommand({ deleteSecret(account) { removed.push(account); } });
+  assert.deepEqual(removed, ['key:upload']);
+});
+
+test('auth with a stored key sends Bearer and stores the grant without polling', async () => {
+  const box = fixture();
+  await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  const calls = [];
+  const stored = [];
+  await authCommand(box.batch, {
+    home: box.home,
+    loadVariants: box.loadVariants,
+    assertStore() {},
+    readSecret(account) { calls.push(['read', account]); return account === 'key:upload' ? 'aobk_upload-key' : 'aobc_device'; },
+    storeSecret(account, secret) { stored.push([account, secret]); },
+    deleteSecret(account) { calls.push(['delete', account]); },
+    request(method, path, options) {
+      calls.push(['request', method, path, options.headers.authorization]);
+      return { status: 200, data: { token: 'aobb_upload', tokenType: 'batch-grant', batchId: 'lampcli', expiresAt: 'x' } };
+    },
+  });
+  assert.ok(calls.some(([kind, account]) => kind === 'read' && account === 'key:upload'));
+  assert.ok(calls.some(([kind, , , auth]) => kind === 'request' && auth === 'Bearer aobk_upload-key'));
+  assert.deepEqual(stored, [['grant:lampcli', 'aobb_upload']]);
+  assert.equal(calls.some(([kind, account]) => kind === 'delete' && account === 'device:lampcli'), false);
+  box.cleanup();
+});
+
+test('auth without a stored key tells the user to login first', async () => {
+  const box = fixture();
+  await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  await assert.rejects(() => authCommand(box.batch, {
+    home: box.home,
+    loadVariants: box.loadVariants,
+    assertStore() {},
+    readSecret() { throw new Error('系统凭据库里没有这次批次的授权'); },
+    request() { throw new Error('should not request'); },
+  }), /请先运行 login/);
+  box.cleanup();
 });

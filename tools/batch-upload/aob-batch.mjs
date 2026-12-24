@@ -3,6 +3,7 @@
 // plan reads GET /api/catalog on that same host to check promptVariant ids.
 import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertStore, deleteSecret, readSecret, storeSecret } from './credentials.mjs';
@@ -33,6 +34,71 @@ function args(argv) {
     else out._.push(arg);
   }
   return out;
+}
+
+// Reads one line of the upload key without echoing it. Only stdin is used;
+// the key never comes from argv or the environment.
+export async function readHiddenLine(prompt = '') {
+  const input = process.stdin;
+  const output = process.stderr;
+  if (!input.isTTY) {
+    const rl = createInterface({ input, crlfDelay: Infinity });
+    return await new Promise((resolve, reject) => {
+      if (prompt) output.write(prompt);
+      let line = '';
+      rl.on('line', (value) => { line = value; rl.close(); });
+      rl.on('close', () => resolve(line.trim()));
+      rl.on('error', reject);
+    });
+  }
+  return await new Promise((resolve, reject) => {
+    output.write(prompt);
+    const wasRaw = input.isRaw;
+    let line = '';
+    const finish = (value) => {
+      input.setRawMode(wasRaw);
+      input.pause();
+      input.off('data', onData);
+      output.write('\n');
+      resolve(value);
+    };
+    const onData = (chunk) => {
+      for (const ch of chunk.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') { finish(line.trim()); return; }
+        if (ch === '\u0003') {
+          input.setRawMode(wasRaw);
+          input.pause();
+          input.off('data', onData);
+          output.write('\n');
+          reject(new Error('已取消'));
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') line = line.slice(0, -1);
+        else if (ch >= ' ') line += ch;
+      }
+    };
+    input.setRawMode(true);
+    input.resume();
+    input.on('data', onData);
+  });
+}
+
+export async function loginCommand(deps = {}) {
+  const store = deps.storeSecret ?? storeSecret;
+  const checkStore = deps.assertStore ?? assertStore;
+  const read = deps.readHidden ?? readHiddenLine;
+  checkStore();
+  const raw = await read('批量上传密钥（aobk_，输入不回显）：');
+  const token = String(raw ?? '').trim();
+  if (!token.startsWith('aobk_')) throw new Error('密钥必须以 aobk_ 开头');
+  await store('key:upload', token);
+  console.log('已保存批量上传密钥');
+}
+
+export async function logoutCommand(deps = {}) {
+  const remove = deps.deleteSecret ?? deleteSecret;
+  await remove('key:upload');
+  console.log('已删除批量上传密钥');
 }
 
 export function loadAllowRoot(home = homedir()) {
@@ -219,9 +285,19 @@ export async function authCommand(dir, deps = {}) {
   const built = await buildPlan(dir, home, deps);
   const saved = readPlanFile(built.batchDir).state;
   if (saved.payloadDigest !== built.packed.digest) throw new Error('计划已变化，请重新执行 plan');
+  let key;
+  try { key = await read('key:upload'); }
+  catch { throw new Error('请先运行 login 保存批量上传密钥'); }
   const response = await request('POST', '/api/batch/device', {
+    headers: { authorization: `Bearer ${key}` },
     body: { ...built.packed.plan, payloadDigest: built.packed.digest },
   });
+  if (response.status === 200 && typeof response.data?.token === 'string' && response.data.token) {
+    await store(`grant:${built.packed.plan.batch}`, response.data.token);
+    console.log('已确认');
+    return;
+  }
+  // Old servers without key support still answer with a device code; keep polling.
   if (response.status !== 200 || typeof response.data?.device_code !== 'string' || !response.data.device_code) {
     throw new Error(`登记失败（${response.status}）`);
   }
@@ -351,14 +427,16 @@ function main() {
   const command = process.argv[2];
   const deps = { loadVariants: () => loadVariantsForCli() };
   const run = {
+    login: () => loginCommand(),
+    logout: () => logoutCommand(),
     plan: () => planCommand(parsed.dir, undefined, deps),
     auth: () => authCommand(parsed.dir, deps),
     upload: () => uploadCommand(parsed.dir, deps),
     status: () => statusCommand(parsed.dir),
     cancel: () => cancelCommand(parsed.dir),
   }[command];
-  if (!run || !parsed.dir) {
-    console.log('用法: aob-batch plan|auth|upload|status|cancel --dir <允许根内的批次目录>');
+  if (!run || (!parsed.dir && !['login', 'logout'].includes(command))) {
+    console.log('用法: aob-batch login|logout|plan|auth|upload|status|cancel [--dir <允许根内的批次目录>]');
     process.exit(run ? 1 : 2);
   }
   run().catch((error) => die(error.message || '失败'));

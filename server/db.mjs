@@ -934,6 +934,26 @@ const MIGRATIONS = [
     if (db.prepare('PRAGMA table_info(users)').all().some((column) => column.name === 'question_review')) return;
     db.exec('ALTER TABLE users ADD COLUMN question_review INTEGER NOT NULL DEFAULT 0 CHECK(question_review IN (0,1))');
   },
+  // v65: batch upload keys let an admin register batches without website confirmation.
+  // Only the SHA-256 of the key is stored; revoking a key also revokes its live grants.
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS batch_keys (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL,
+      role_security_version INTEGER NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked_at INTEGER,
+      last_used_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS batch_keys_user ON batch_keys(user_id);
+    CREATE INDEX IF NOT EXISTS batch_keys_expires ON batch_keys(expires_at);`);
+    if (!db.prepare('PRAGMA table_info(batch_grants)').all().some((column) => column.name === 'key_id')) {
+      db.exec('ALTER TABLE batch_grants ADD COLUMN key_id TEXT');
+    }
+  },
 ];
 
 // Exported so tests can build databases at an intermediate schema version.

@@ -1207,14 +1207,19 @@ readyElapsedMs沿用该match首次有效选择时间（验证码等待/重试不
 
 `BATCH_UPLOAD` 未设置为 `1` 时，登记、确认、轮询和上传都返回 `403 batch_forbidden`。已写入的作品不回滚。这是另一类凭证，不继承 Cookie 会话的工作人员自动核验，也不接受 dots Bearer。同一请求里同时带会话 Cookie 和 `Authorization: Bearer` 为 `403 batch_forbidden`。
 
-批量令牌只绑定一个普通管理员、一批题目、一个批次编号、一份计划摘要、配额、过期时间和批准时的 `role_security_version`。角色下降或之后重新升回普通管理员都不会让旧令牌恢复。令牌没有刷新，也不能审核、公开、删除或调用 dots。
+已绑定邮箱的普通或高级管理员可在网站 `/admin/batch.html` 生成一把 `aobk_` 批量上传密钥（只显示一次，默认 90 天，每人最多 3 把）。CLI 保存密钥后，登记时带 `Authorization: Bearer aobk_…`，服务器直接返回 `aobb_` 上传令牌，不再打开确认页、不再轮询。不带 Authorization 的登记仍走旧人工确认流程。
+
+批量令牌只绑定一个管理员、一批题目、一个批次编号、一份计划摘要、配额、过期时间和签发时的 `role_security_version`。角色下降或之后重新升回管理员都不会让旧令牌恢复，`role_security_version` 变化也会让旧密钥失效。令牌没有刷新，也不能审核、公开、删除或调用 dots。吊销密钥时，同时吊销它签出的未过期上传令牌。
 
 | 方法与路径 | 认证 | 作用 |
 | --- | --- | --- |
-| `POST /api/batch/device` | 无。只接受计划 JSON，不接受作品正文 | 登记摘要。返回一次性 `device_code`、给人看的 `user_code` 和确认页路径 |
+| `POST /api/batch/device` | 无；也可带 `Authorization: Bearer aobk_…` | 登记摘要。带密钥时直接返回 `aobb_` 上传令牌（`200 { token, tokenType, batchId, expiresAt, payloadDigest }`）；否则返回一次性 `device_code`、给人看的 `user_code` 和确认页路径。`aobb_`/`aobc_`/`aobd_` 及未知前缀被拒 |
 | `GET /api/batch/device/:userCode` | 已登录的普通管理员或高级管理员 | 展示完整摘要和文件清单，不返回 `device_code` |
-| `POST /api/batch/:id/approve` | 普通管理员 Cookie，且须同源 | 请求体必须回传页面上的完整 `payloadDigest`。冻结摘要并绑定该账号 |
+| `POST /api/batch/:id/approve` | 普通管理员或高级管理员 Cookie，且须同源、已绑定邮箱 | 请求体必须回传页面上的完整 `payloadDigest`。冻结摘要并绑定该账号 |
 | `POST /api/batch/device/poll` | 正文里的 `device_code` | 未确认 `202`；确认后只返回一次 `aobb_` 上传令牌 |
+| `POST /api/batch/keys` | 普通管理员或高级管理员 Cookie，且须同源、已绑定邮箱 | 生成一把 `aobk_` 密钥，只返回一次明文 |
+| `GET /api/batch/keys` | 普通管理员或高级管理员 Cookie | 本人的密钥列表（不含明文或哈希） |
+| `DELETE /api/batch/keys/:id` | 本人或高级管理员 Cookie，且须同源 | 吊销密钥，同时吊销它签出的未过期上传令牌 |
 | `PUT /api/batch/:id/works/:key` | `batch-grant` | 一件作品的原始 HTML 或 ZIP。`Idempotency-Key` 必须等于作品键 |
 | `GET /api/batch/:id` | 该批次的令牌或本人/高级管理员 Cookie，不能混用 | 每件状态。不返回令牌 |
 | `POST /api/batch/:id/revoke` | 本人或高级管理员 Cookie，且须同源 | 吊销。不删除已提交作品 |

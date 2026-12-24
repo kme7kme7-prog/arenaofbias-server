@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 export const SERVICE = 'arenaofbias-batch';
 export const MAX_DARWIN_SECRET_BYTES = 127;
-const ACCOUNT = /^(device|grant):[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const ACCOUNT = /^(device|grant|key):[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 const WINDOWS_DELETE = [
   '$ErrorActionPreference = "Stop"',

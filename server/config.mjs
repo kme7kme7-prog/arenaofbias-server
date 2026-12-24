@@ -179,6 +179,8 @@ export function batchConfig(source = env) {
     moderationQueueMax: nonNegative(source, 'BATCH_MODERATION_QUEUE_MAX', 64),
     captureQueueMax: nonNegative(source, 'BATCH_CAPTURE_QUEUE_MAX', 32),
     deviceBodyBytes: nonNegative(source, 'BATCH_DEVICE_BODY_BYTES', 64 * 1024) || 64 * 1024,
+    keyTtlMs: nonNegative(source, 'BATCH_KEY_TTL_MS', 90 * 24 * 60 * 60 * 1000) || 90 * 24 * 60 * 60 * 1000,
+    keyMaxPerUser: nonNegative(source, 'BATCH_KEY_MAX_PER_USER', 3) || 3,
   };
 }
 

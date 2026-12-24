@@ -716,13 +716,20 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   });
 
   // Batch grants never share the cookie session's staff auto-verify path.
-  router.on('POST', '/api/batch/device', (ctx) => batch.register(ctx));
+  router.on('POST', '/api/batch/device', async (ctx) => {
+    const result = await batch.register(ctx);
+    if (result.token) return sendJson(ctx.res, 200, { token: result.token, tokenType: result.tokenType, batchId: result.batchId, expiresAt: result.expiresAt, payloadDigest: result.payloadDigest });
+    return result;
+  });
   router.on('GET', '/api/batch/device/:userCode', (ctx) => batch.view(ctx, ctx.params.userCode));
   router.on('POST', '/api/batch/device/poll', async (ctx) => {
     const result = await batch.poll(ctx);
     if (result.pending) return sendJson(ctx.res, 202, { status: 'pending', interval: result.interval });
     return sendJson(ctx.res, 200, { token: result.token, tokenType: result.tokenType, batchId: result.batchId, expiresAt: result.expiresAt });
   });
+  router.on('POST', '/api/batch/keys', (ctx) => batch.createKey(ctx));
+  router.on('GET', '/api/batch/keys', (ctx) => batch.listKeys(ctx));
+  router.on('DELETE', '/api/batch/keys/:id', (ctx) => batch.revokeKey(ctx));
   router.on('POST', '/api/batch/:id/approve', (ctx) => batch.approve(ctx));
   router.on('POST', '/api/batch/:id/revoke', (ctx) => batch.revoke(ctx));
   router.on('POST', '/api/batch/:id/cancel', (ctx) => batch.cancel(ctx));

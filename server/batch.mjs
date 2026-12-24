@@ -57,6 +57,11 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
       id, device_code_hash, user_code, batch_id, client_name, payload_digest, plan_json,
       declared_compressed, declared_expanded, created_at, expires_at, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`),
+    insertConsumedDevice: db.prepare(`INSERT INTO batch_devices (
+      id, device_code_hash, user_code, batch_id, client_name, payload_digest, plan_json,
+      declared_compressed, declared_expanded, created_at, expires_at, status,
+      user_id, approved_at, role_security_version, consumed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'consumed', ?, ?, ?, ?)`),
     deviceByCode: db.prepare('SELECT * FROM batch_devices WHERE device_code_hash = ?'),
     deviceByUserCode: db.prepare('SELECT * FROM batch_devices WHERE user_code = ?'),
     deviceById: db.prepare('SELECT * FROM batch_devices WHERE id = ?'),
@@ -69,11 +74,20 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     expireDevices: db.prepare(`UPDATE batch_devices SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?`),
     insertGrant: db.prepare(`INSERT INTO batch_grants (
       id, token_hash, user_id, batch_id, device_id, payload_digest, allowed_tasks, role_security_version,
-      quotas_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      quotas_json, created_at, expires_at, key_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     grantByHash: db.prepare('SELECT * FROM batch_grants WHERE token_hash = ?'),
     grantById: db.prepare('SELECT * FROM batch_grants WHERE id = ?'),
     grantForBatch: db.prepare('SELECT * FROM batch_grants WHERE batch_id = ? ORDER BY created_at DESC LIMIT 1'),
     revokeGrant: db.prepare(`UPDATE batch_grants SET revoked_at = ? WHERE batch_id = ? AND revoked_at IS NULL`),
+    insertKey: db.prepare(`INSERT INTO batch_keys (
+      id, token_hash, user_id, role_security_version, label, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    keyByHash: db.prepare('SELECT * FROM batch_keys WHERE token_hash = ?'),
+    keysByUser: db.prepare('SELECT * FROM batch_keys WHERE user_id = ? ORDER BY created_at DESC'),
+    keyById: db.prepare('SELECT * FROM batch_keys WHERE id = ?'),
+    revokeKey: db.prepare('UPDATE batch_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'),
+    touchKey: db.prepare('UPDATE batch_keys SET last_used_at = ? WHERE id = ?'),
+    revokeGrantsByKey: db.prepare(`UPDATE batch_grants SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL AND expires_at > ?`),
     insertWork: db.prepare(`INSERT INTO batch_works (
       user_id, batch_id, work_key, payload_digest, status, work_id, task_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -126,8 +140,8 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     };
   }
 
-  function assertModerator(user, version) {
-    if (!user || user.role !== 'moderator') fail(403, '批量投稿只授予普通管理员，角色变化后需要重新确认', 'batch_forbidden');
+  function assertBatchRole(user, version) {
+    if (!user || (user.role !== 'moderator' && !isSenior(user))) fail(403, '批量投稿只授予已绑定邮箱的管理员，角色变化后需要重新授权', 'batch_forbidden');
     if (!user.email) fail(403, '请先绑定邮箱', 'email_required');
     if ((user.role_security_version ?? 0) !== version) fail(403, '角色已变化，旧的批量授权已失效', 'batch_forbidden');
   }
@@ -138,7 +152,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     if (grant.revoked_at) fail(403, '批量授权已吊销', 'batch_forbidden');
     if (grant.expires_at <= Date.now()) fail(403, '批量授权已过期', 'batch_forbidden');
     const user = auth.byId(grant.user_id);
-    assertModerator(user, grant.role_security_version);
+    assertBatchRole(user, grant.role_security_version);
     const device = q.deviceById.get(grant.device_id);
     let parsed;
     try { parsed = planDigest(JSON.parse(device.plan_json)); }
@@ -257,9 +271,22 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     return task;
   }
 
+  function batchKeyFromToken(token) {
+    if (!token || token === 'invalid') fail(401, '缺少批量上传密钥', 'unauthorized');
+    if (token.startsWith('aobb_') || token.startsWith('aobc_') || token.startsWith('aobd_')) {
+      fail(403, '上传令牌不能用于登记批次，请使用批量上传密钥', 'batch_forbidden');
+    }
+    if (!token.startsWith('aobk_')) fail(401, '批量上传密钥无效', 'unauthorized');
+    const hash = sha256(token);
+    const row = q.keyByHash.get(hash);
+    const expected = row ? Buffer.from(row.token_hash, 'hex') : DUMMY;
+    const given = Buffer.from(hash, 'hex');
+    if (!row || expected.length !== given.length || !timingSafeEqual(expected, given)) fail(401, '批量上传密钥无效', 'unauthorized');
+    return row;
+  }
+
   async function register(ctx) {
     requireEnabled();
-    if (ctx.req.headers.authorization) fail(403, '登记批次不接受令牌', 'batch_forbidden');
     const length = declaredLength(ctx.req);
     if (length > settings.deviceBodyBytes) fail(413, '批次登记只能包含计划摘要，不能包含作品正文');
     deviceLimit(ctx.ip);
@@ -294,6 +321,39 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
       if (!work.harnessId && !work.harnessOther) fail(400, '请选择或填写 Harness');
     }
     const now = Date.now();
+    const token = bearerValue(ctx.req);
+    if (token) {
+      const row = batchKeyFromToken(token);
+      if (row.revoked_at) fail(403, '批量上传密钥已吊销', 'batch_forbidden');
+      if (row.expires_at <= now) fail(403, '批量上传密钥已过期', 'batch_forbidden');
+      const user = auth.byId(row.user_id);
+      assertBatchRole(user, row.role_security_version);
+      const deviceId = randomBytes(16).toString('hex');
+      const grantToken = `aobb_${randomBytes(32).toString('base64url')}`;
+      const expires = now + Math.min(settings.grantTtlMs, 24 * 60 * 60 * 1000);
+      const allowed = [...new Set(canonical.works.map((work) => work.task))];
+      const placeholderHash = sha256(randomBytes(32).toString('hex'));
+      let code = userCode();
+      for (let attempt = 0; attempt < 5 && q.deviceByUserCode.get(code); attempt += 1) code = userCode();
+      transaction(db, () => {
+        if (q.blockingDevice.get(canonical.batch, now)) fail(409, '这个批次编号已经登记', 'batch_exists');
+        q.insertConsumedDevice.run(deviceId, placeholderHash, code, canonical.batch, canonical.clientName, digest, JSON.stringify(canonical),
+          compressed, expanded, now, now + settings.deviceTtlMs, user.id, now, user.role_security_version ?? 0, now);
+        q.insertGrant.run(randomBytes(16).toString('hex'), sha256(grantToken), user.id, canonical.batch, deviceId, digest,
+          JSON.stringify(allowed), user.role_security_version ?? 0,
+          JSON.stringify({ maxWorks: settings.maxWorks, maxCompressed: settings.maxCompressed, maxExpanded: settings.maxExpanded }),
+          now, expires, row.id);
+        q.touchKey.run(now, row.id);
+      });
+      note(user, 'batch-register-key', { batchId: canonical.batch, digest, result: 'issued' });
+      return {
+        token: grantToken,
+        tokenType: 'batch-grant',
+        batchId: canonical.batch,
+        expiresAt: new Date(expires).toISOString(),
+        payloadDigest: digest,
+      };
+    }
     if (q.blockingDevice.get(canonical.batch, now)) fail(409, '这个批次编号已经登记', 'batch_exists');
     const id = randomBytes(16).toString('hex');
     const secret = `aobc_${randomBytes(32).toString('base64url')}`;
@@ -314,7 +374,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
 
   function view(ctx, userCodeValue) {
     const user = ctx.user ?? fail(401, '请先登录');
-    if (user.role !== 'moderator' && !isSenior(user)) fail(403, '只有普通管理员可以查看待确认批次', 'batch_forbidden');
+    assertBatchRole(user, user.role_security_version ?? 0);
     const device = q.deviceByUserCode.get(String(userCodeValue ?? ''));
     if (!device || device.expires_at <= Date.now() || !['pending', 'approved'].includes(device.status)) fail(404, '没有待确认的批次');
     const plan = JSON.parse(device.plan_json);
@@ -338,8 +398,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     if (ctx.req.headers.authorization) fail(403, '确认批次不接受令牌', 'batch_forbidden');
     assertSameOrigin(ctx.req, config);
     const user = ctx.user ?? fail(401, '请先登录');
-    if (user.role !== 'moderator') fail(403, '只有普通管理员可以确认批量投稿', 'batch_forbidden');
-    if (!user.email) fail(403, '请先绑定邮箱', 'email_required');
+    assertBatchRole(user, user.role_security_version ?? 0);
     const length = declaredLength(ctx.req);
     if (length > 4096) fail(413, '确认请求过大');
     const body = await readJson(ctx.req, 4096);
@@ -354,6 +413,62 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     if (!changed) fail(409, '这批计划已经确认或已过期', 'batch_exists');
     note(user, 'batch-approve', { batchId, digest: device.payload_digest, result: 'approved' });
     return { ok: true, batchId, payloadDigest: device.payload_digest, status: 'approved' };
+  }
+
+  async function createKey(ctx) {
+    requireEnabled();
+    if (ctx.req.headers.authorization) fail(403, '签发密钥只接受登录会话', 'batch_forbidden');
+    assertSameOrigin(ctx.req, config);
+    const user = ctx.user ?? fail(401, '请先登录');
+    assertBatchRole(user, user.role_security_version ?? 0);
+    const length = declaredLength(ctx.req);
+    if (length > 4096) fail(413, '密钥请求过大');
+    const body = await readJson(ctx.req, 4096);
+    const label = typeof body?.label === 'string' ? body.label.trim() : '';
+    if (label.length > 120) fail(400, '标签最多 120 字');
+    const now = Date.now();
+    const active = q.keysByUser.all(user.id).filter((row) => !row.revoked_at && row.expires_at > now);
+    if (active.length >= settings.keyMaxPerUser) fail(409, `最多同时持有 ${settings.keyMaxPerUser} 把有效密钥`, 'batch_key_limit');
+    const id = randomBytes(16).toString('hex');
+    const token = `aobk_${randomBytes(32).toString('base64url')}`;
+    q.insertKey.run(id, sha256(token), user.id, user.role_security_version ?? 0, label, now, now + settings.keyTtlMs);
+    note(user, 'batch-key-create', { result: 'created' });
+    return { token, tokenType: 'batch-key', id, label, expiresAt: new Date(now + settings.keyTtlMs).toISOString(), createdAt: new Date(now).toISOString() };
+  }
+
+  function listKeys(ctx) {
+    const user = ctx.user ?? fail(401, '请先登录');
+    assertBatchRole(user, user.role_security_version ?? 0);
+    const now = Date.now();
+    return {
+      keys: q.keysByUser.all(user.id).map((row) => ({
+        id: row.id,
+        label: row.label,
+        createdAt: new Date(row.created_at).toISOString(),
+        expiresAt: new Date(row.expires_at).toISOString(),
+        revokedAt: row.revoked_at ? new Date(row.revoked_at).toISOString() : null,
+        lastUsedAt: row.last_used_at ? new Date(row.last_used_at).toISOString() : null,
+        expired: row.revoked_at == null && row.expires_at <= now,
+      })),
+    };
+  }
+
+  function revokeKey(ctx) {
+    requireEnabled();
+    if (ctx.req.headers.authorization) fail(403, '吊销密钥只接受登录会话', 'batch_forbidden');
+    assertSameOrigin(ctx.req, config);
+    const user = ctx.user ?? fail(401, '请先登录');
+    assertBatchRole(user, user.role_security_version ?? 0);
+    const key = q.keyById.get(String(ctx.params.id ?? ''));
+    if (!key) fail(404, '密钥不存在');
+    if (key.user_id !== user.id && !isSenior(user)) fail(404, '密钥不存在');
+    const now = Date.now();
+    transaction(db, () => {
+      if (!q.revokeKey.run(now, key.id).changes && !key.revoked_at) fail(409, '密钥已吊销', 'batch_key_revoked');
+      q.revokeGrantsByKey.run(now, key.id, now);
+    });
+    note(user, 'batch-key-revoke', { result: 'revoked' });
+    return { ok: true, id: key.id, revoked: true };
   }
 
   async function poll(ctx) {
@@ -375,7 +490,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     if (device.status === 'pending') return { pending: true, interval: 3 };
     if (device.status !== 'approved' || device.consumed_at) fail(401, '设备码已失效', 'unauthorized');
     const user = auth.byId(device.user_id);
-    assertModerator(user, device.role_security_version ?? 0);
+    assertBatchRole(user, device.role_security_version ?? 0);
     const token = `aobb_${randomBytes(32).toString('base64url')}`;
     const now = Date.now();
     const expires = now + Math.min(settings.grantTtlMs, 24 * 60 * 60 * 1000);
@@ -388,7 +503,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
       q.insertGrant.run(randomBytes(16).toString('hex'), sha256(token), user.id, device.batch_id, device.id, device.payload_digest,
         JSON.stringify(allowed), device.role_security_version ?? 0,
         JSON.stringify({ maxWorks: settings.maxWorks, maxCompressed: settings.maxCompressed, maxExpanded: settings.maxExpanded }),
-        now, expires);
+        now, expires, null);
       return true;
     });
     if (!issued) fail(401, '设备码已失效', 'unauthorized');
@@ -606,7 +721,7 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
   const timer = setInterval(sweep, 60e3);
   timer.unref?.();
   return {
-    register, view, approve, poll, upload, status, revoke, cancel, sweep,
+    register, view, approve, poll, upload, status, revoke, cancel, sweep, createKey, listKeys, revokeKey,
     close() { clearInterval(timer); },
   };
 }

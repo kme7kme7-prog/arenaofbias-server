@@ -165,7 +165,7 @@ export function batchConfig(source = env) {
   const ratio = Number(source.BATCH_DISK_FLOOR_RATIO);
   return {
     enabled: source.BATCH_UPLOAD === '1',
-    maxWorks: nonNegative(source, 'BATCH_MAX_WORKS', 100),
+    maxWorks: nonNegative(source, 'BATCH_MAX_WORKS', 200),
     maxCompressed: nonNegative(source, 'BATCH_MAX_COMPRESSED', 100 * 1024 * 1024),
     maxExpanded: nonNegative(source, 'BATCH_MAX_EXPANDED', 300 * 1024 * 1024),
     screenshotReserve: nonNegative(source, 'BATCH_SCREENSHOT_RESERVE', 8 * 1024 * 1024),
@@ -175,7 +175,7 @@ export function batchConfig(source = env) {
     grantTtlMs: nonNegative(source, 'BATCH_GRANT_TTL_MS', 2 * 60 * 60 * 1000) || 2 * 60 * 60 * 1000,
     deviceTtlMs: nonNegative(source, 'BATCH_DEVICE_TTL_MS', 15 * 60 * 1000) || 15 * 60 * 1000,
     inflateBudgetMs: nonNegative(source, 'BATCH_INFLATE_BUDGET_MS', 10_000) || 10_000,
-    worksPerWindow: nonNegative(source, 'BATCH_WORKS_PER_10MIN', 100) || 100,
+    worksPerWindow: nonNegative(source, 'BATCH_WORKS_PER_10MIN', 200) || 200,
     moderationQueueMax: nonNegative(source, 'BATCH_MODERATION_QUEUE_MAX', 64),
     captureQueueMax: nonNegative(source, 'BATCH_CAPTURE_QUEUE_MAX', 32),
     deviceBodyBytes: nonNegative(source, 'BATCH_DEVICE_BODY_BYTES', 1024 * 1024) || 1024 * 1024,

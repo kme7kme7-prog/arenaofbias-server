@@ -4,7 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { planDigest } from './batch-plan.mjs';
-import { isPdfTask } from './categories.mjs';
+import { isPdfTask, isTextTask } from './categories.mjs';
 import { transaction } from './db.mjs';
 import { HttpError, assertSameOrigin, fail, rateLimit, readBody, readJson } from './http.mjs';
 import { inspectUpload } from './inspect.mjs';
@@ -19,12 +19,6 @@ function sameHex(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length || left.length % 2) return false;
   if (!/^[a-f0-9]+$/i.test(left) || !/^[a-f0-9]+$/i.test(right)) return false;
   return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
-}
-
-function failLater(status, message, code, seconds) {
-  const error = new HttpError(status, message, code);
-  error.retryAfter = seconds;
-  throw error;
 }
 
 function failStorage() {
@@ -175,12 +169,10 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     return freshGrant(row.id);
   }
 
-  function assertQueues() {
-    const moderationDepth = Number(moderator.depth ?? 0);
-    const captureDepth = Number(capturer.depth ?? 0);
-    if (moderationDepth >= settings.moderationQueueMax) failLater(429, '内容审查队列已满，请稍后再试', 'moderation_busy', 30);
-    if (captureDepth >= settings.captureQueueMax) failLater(503, '截图队列已满，请稍后再试', 'capture_busy', 30);
-  }
+  // Batch uploads accept the work even when the review or capture queue is deep.
+  // moderator.enqueue still runs after commit; the queue may temporarily exceed
+  // BATCH_MODERATION_QUEUE_MAX / BATCH_CAPTURE_QUEUE_MAX. Those caps stay in
+  // config for operators but no longer reject the PUT.
 
   function diskFree() {
     try {
@@ -553,11 +545,40 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
     const finishReplay = async () => {
       const buffer = await readBody(ctx.req, work.compressedBytes);
       const pdfTask = isPdfTask(task);
-      const filename = pdfTask ? 'document.pdf' : (buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50 ? 'work.zip' : 'index.html');
+      const textTask = isTextTask(task);
+      let filename;
+      let template = null;
+      if (pdfTask) {
+        filename = 'document.pdf';
+        template = 'pdf';
+      } else if (textTask) {
+        if (!Array.isArray(work.files) || work.files.length !== 1) fail(400, '文本题请上传单个 .txt、.md 或 .markdown 文件');
+        const sourcePath = String(work.files[0].path ?? '');
+        const base = sourcePath.split('/').pop() ?? '';
+        if (!/\.(txt|md|markdown)$/i.test(base)) fail(400, '文本题请上传单个 .txt、.md 或 .markdown 文件');
+        filename = base;
+        template = 'text';
+      } else {
+        filename = buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50 ? 'work.zip' : 'index.html';
+      }
       const inspected = inspectUpload(buffer, filename, {
-        limits, cdn: config.cdn ?? [], policy: 'batch', template: pdfTask ? 'pdf' : null, inflateBudgetMs: settings.inflateBudgetMs, exclusive: true,
+        limits, cdn: config.cdn ?? [], policy: 'batch', template, inflateBudgetMs: settings.inflateBudgetMs, exclusive: true,
       });
-      if (!filesMatch(work.files, actualFiles(inspected))) fail(409, '作品内容与已批准的摘要不一致', 'digest_mismatch');
+      // Text/PDF renders replace the upload with generated pages. A single planned
+      // source file is bound to the raw buffer (CLI). A multi-file plan is the
+      // rendered tree (legacy tests / hand-built plans) and matches after render.
+      if (pdfTask || textTask) {
+        if (Array.isArray(work.files) && work.files.length === 1) {
+          const expected = work.files[0];
+          if (buffer.length !== expected.size || sha256(buffer) !== expected.sha256) {
+            fail(409, '作品内容与已批准的摘要不一致', 'digest_mismatch');
+          }
+        } else if (!filesMatch(work.files, actualFiles(inspected))) {
+          fail(409, '作品内容与已批准的摘要不一致', 'digest_mismatch');
+        }
+      } else if (!filesMatch(work.files, actualFiles(inspected))) {
+        fail(409, '作品内容与已批准的摘要不一致', 'digest_mismatch');
+      }
       return inspected;
     };
 
@@ -568,7 +589,6 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
       return { status: 200, body: { workId: existing.work_id, status: 'unverified', moderation: row?.moderation?.status ?? 'pending', replay: true } };
     }
 
-    assertQueues();
     const reservation = reserve(user, grant, work);
     const directory = stagingPath(user.id, batchId, workKey);
     let committed = false;
@@ -578,7 +598,6 @@ export function createBatch({ db, config, limits, library, catalog, moderator, c
       q.markWork.run('staged', null, Date.now(), user.id, batchId, workKey);
       if (typeof settings.beforeCommit === 'function') await settings.beforeCommit({ userId: user.id, batchId, workKey, staging: directory });
       const checked = freshGrant(grant.id);
-      assertQueues();
       if (q.workRow.get(user.id, batchId, workKey)?.status === 'cancelled') fail(409, '这件暂存已取消', 'batch_cancelled');
       const submitted = library.submitMemberPipeline(checked.user, {
         taskId: work.task,

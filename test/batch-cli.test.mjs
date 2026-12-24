@@ -248,9 +248,9 @@ test('local batch limits match the server pilot defaults and stop before a huge 
   assert.equal(LOCAL_LIMITS.maxWorkExpanded, limits.unpackedBytes);
   assert.equal(LOCAL_LIMITS.maxFileBytes, limits.fileBytes);
   assert.equal(LOCAL_LIMITS.maxFilesPerWork, limits.files);
-  assert.equal(LOCAL_LIMITS.maxWorks, 100);
-  assert.doesNotThrow(() => assertBatchTotals({ works: 100, compressed: LOCAL_LIMITS.maxCompressed, expanded: LOCAL_LIMITS.maxExpanded }));
-  assert.throws(() => assertBatchTotals({ works: 101, compressed: 0, expanded: 0 }), /一批最多 100/);
+  assert.equal(LOCAL_LIMITS.maxWorks, 200);
+  assert.doesNotThrow(() => assertBatchTotals({ works: 200, compressed: LOCAL_LIMITS.maxCompressed, expanded: LOCAL_LIMITS.maxExpanded }));
+  assert.throws(() => assertBatchTotals({ works: 201, compressed: 0, expanded: 0 }), /一批最多 200/);
   assert.throws(() => assertBatchTotals({ works: 1, compressed: LOCAL_LIMITS.maxCompressed + 1, expanded: 0 }), /压缩体积超过上限/);
   assert.throws(() => assertBatchTotals({ works: 1, compressed: 0, expanded: LOCAL_LIMITS.maxExpanded + 1 }), /解压体积超过上限/);
   assert.doesNotThrow(() => assertWorkBudget({
@@ -264,12 +264,12 @@ test('local batch limits match the server pilot defaults and stop before a huge 
 
   const box = fixture();
   const env = box.env;
-  const works = Array.from({ length: 101 }, (_, index) => ({
+  const works = Array.from({ length: 201 }, (_, index) => ({
     key: `lamp-${index}`, task: 'one', dir: 'works/lamp-01', title: '台灯', modelId: 'ma', effort: 'High', providerId: 'official', harnessOther: 'local',
   }));
   writeFileSync(join(box.batch, 'manifest.json'), JSON.stringify({ batch: 'lampcli', works }));
   const tooMany = run(['plan', '--dir', box.batch], env);
-  assert.match(tooMany.stderr, /一批最多 100/);
+  assert.match(tooMany.stderr, /一批最多 200/);
   const big = join(box.batch, 'works', 'lamp-01', 'big.bin');
   const fd = openSync(big, 'w');
   ftruncateSync(fd, LOCAL_LIMITS.maxFileBytes + 1);

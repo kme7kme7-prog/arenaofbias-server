@@ -188,8 +188,10 @@ export async function buildPlan(dir, deps = {}) {
     assertWorkBudget({ expanded: workExpanded, files: files.length, fileBytes: 0 });
     expanded += workExpanded;
     let body;
-    if (files.length === 1 && files[0].path === 'index.html') body = files[0].data;
-    else {
+    const alone = files.length === 1 ? files[0] : null;
+    if (alone && (alone.path === 'index.html' || /\.(txt|md|markdown|pdf)$/i.test(alone.path))) {
+      body = alone.data;
+    } else {
       body = storeZip(files);
       for (const file of files) file.data = null;
     }

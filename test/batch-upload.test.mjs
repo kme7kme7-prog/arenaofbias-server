@@ -8,7 +8,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { createPlatform } from '../server/app.mjs';
 import { planDigest } from '../server/batch-plan.mjs';
-import { limits } from '../server/config.mjs';
+import { batchConfig, limits } from '../server/config.mjs';
 import { inspectUpload } from '../server/inspect.mjs';
 import { isBlockedAddress, resolvePublic } from '../server/egress.mjs';
 
@@ -644,4 +644,111 @@ test('registration without a key still returns a device code for manual confirma
     assert.equal(registered.data.token, undefined);
     assert.ok(registered.data.user_code);
   });
+});
+
+
+const GiB = 1024 * 1024 * 1024;
+
+function multiPlan(batch, count, filesPerWork = 1) {
+  const bytes = Buffer.from(html);
+  const works = Array.from({ length: count }, (_, index) => ({
+    key: 'lamp-' + String(index).padStart(3, '0'), task: 'one', title: '台灯', modelId: 'ma', effort: 'High', providerId: 'official',
+    harnessOther: 'local', generationMode: 'single-turn', humanIntervention: 'none',
+    compressedBytes: bytes.length,
+    files: Array.from({ length: filesPerWork }, (_, f) => ({
+      path: f === 0 ? 'index.html' : 'assets/part-' + String(f).padStart(3, '0') + '.js',
+      size: f === 0 ? bytes.length : 10,
+      sha256: sha(f === 0 ? bytes : 'x'),
+    })),
+  }));
+  const packed = planDigest({ batch, clientName: 'aob-batch', works });
+  return { plan: packed.plan, digest: packed.digest, body: bytes };
+}
+
+async function registerWithKey(call, packed) {
+  const key = await keyFor(call, 'mod', 'relax');
+  return call(null, 'POST', '/api/batch/device', {
+    json: { ...packed.plan, payloadDigest: packed.digest },
+    headers: { authorization: 'Bearer ' + key.token },
+  });
+}
+
+test('relaxed defaults: 100 works per batch, 100 uploads per 10 minutes, 1 GiB disk floor, 1 MiB registration body', () => {
+  const defaults = batchConfig({});
+  assert.equal(defaults.maxWorks, 100);
+  assert.equal(defaults.worksPerWindow, 100);
+  assert.equal(defaults.diskFloorBytes, GiB);
+  assert.equal(defaults.diskFloorRatio, 0);
+  assert.equal(Math.max(defaults.diskFloorBytes, Math.floor(59 * GiB * defaults.diskFloorRatio)), GiB);
+  assert.equal(defaults.deviceBodyBytes, 1024 * 1024);
+  assert.equal(defaults.maxCompressed, 100 * 1024 * 1024);
+  assert.equal(defaults.maxExpanded, 300 * 1024 * 1024);
+  assert.equal(batchConfig({ BATCH_DISK_FLOOR_RATIO: '0.12' }).diskFloorRatio, 0.12);
+});
+
+test('a 100-work plan registers under the default body limit and 101 works are refused', async () => {
+  const defaults = batchConfig({});
+  await withPlatform(async ({ call }) => {
+    const hundred = multiPlan('hundred', 100, 12);
+    const size = Buffer.byteLength(JSON.stringify({ ...hundred.plan, payloadDigest: hundred.digest }));
+    assert.ok(size > 64 * 1024, 'registration body ' + size + ' should exceed the old 64 KiB limit');
+    assert.ok(size < defaults.deviceBodyBytes);
+    const registered = await registerWithKey(call, hundred);
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    assert.match(registered.data.token, /^aobb_/);
+    const tooMany = await registerWithKey(call, multiPlan('hundredone', 101));
+    assert.equal(tooMany.status, 413, JSON.stringify(tooMany.data));
+    assert.match(tooMany.data.error, /一批最多 100 件作品/);
+  }, { maxWorks: defaults.maxWorks, deviceBodyBytes: defaults.deviceBodyBytes });
+});
+
+test('the default upload rate lets one moderator send 100 works in 10 minutes', async () => {
+  const defaults = batchConfig({});
+  await withPlatform(async ({ call }) => {
+    const packed = multiPlan('ratebatch', 1);
+    const registered = await registerWithKey(call, packed);
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    const put = () => call(null, 'PUT', '/api/batch/ratebatch/works/lamp-000', {
+      raw: packed.body, headers: { authorization: 'Bearer ' + registered.data.token, 'idempotency-key': 'lamp-000' },
+    });
+    const first = await put();
+    assert.equal(first.status, 201, JSON.stringify(first.data));
+    for (let i = 2; i <= 100; i += 1) {
+      const replay = await put();
+      assert.equal(replay.status, 200, 'request ' + i + ': ' + JSON.stringify(replay.data));
+    }
+    const over = await put();
+    assert.equal(over.status, 429, JSON.stringify(over.data));
+    assert.equal(over.data.code, 'batch_rate');
+  }, { worksPerWindow: defaults.worksPerWindow });
+});
+
+test('default disk floor keeps exactly 1 GiB free on a 59 GiB disk', async () => {
+  const defaults = batchConfig({});
+  const capacity = 59 * GiB;
+  const disk = { free: 0 };
+  const run = (free) => { let result; return withPlatform(async ({ call }) => {
+    disk.free = free;
+    const packed = multiPlan('diskbatch', 1);
+    const registered = await registerWithKey(call, packed);
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    result = await call(null, 'PUT', '/api/batch/diskbatch/works/lamp-000', {
+      raw: packed.body, headers: { authorization: 'Bearer ' + registered.data.token, 'idempotency-key': 'lamp-000' },
+    });
+  }, {
+    diskFloorBytes: defaults.diskFloorBytes,
+    diskFloorRatio: defaults.diskFloorRatio,
+    inodeFloor: defaults.inodeFloor,
+    screenshotReserve: defaults.screenshotReserve,
+    statfs: () => ({ bytes: disk.free, capacity, inodes: 10_000_000 }),
+  }).then(() => result); };
+  const need = 3 * Buffer.byteLength(html) + defaults.screenshotReserve;
+  // 2 GiB free afterwards is below the old 12% line (about 7 GiB) but above 1 GiB.
+  const relaxed = await run(2 * GiB + need);
+  assert.equal(relaxed.status, 201, JSON.stringify(relaxed.data));
+  const exact = await run(GiB + need);
+  assert.equal(exact.status, 201, JSON.stringify(exact.data));
+  const below = await run(GiB + need - 1);
+  assert.equal(below.status, 507, JSON.stringify(below.data));
+  assert.equal(below.data.code, 'insufficient_storage');
 });

@@ -3,7 +3,7 @@
 // This tool does not read the server environment, so a deployment that changes
 // BATCH_MAX_* can disagree with the CLI. docs/batch-upload.md says so.
 export const LOCAL_LIMITS = {
-  maxWorks: 10,
+  maxWorks: 100,
   maxCompressed: 100 * 1024 * 1024,
   maxExpanded: 300 * 1024 * 1024,
   maxWorkCompressed: 30 * 1024 * 1024,

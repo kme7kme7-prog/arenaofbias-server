@@ -1,3 +1,12 @@
+## 2026-12-24 · 放宽管理员批量上传并简化命令行（只开 PR，未合并、未部署）
+
+- 每批最多 10 件改为 100 件：服务器 BATCH_MAX_WORKS 默认值和 CLI limits.mjs 的 maxWorks。一批压缩 100 MiB、解压 300 MiB、单件上限不变。
+- 上传后磁盘保留：BATCH_DISK_FLOOR_BYTES 默认 8 GiB 改为 1 GiB，BATCH_DISK_FLOOR_RATIO 默认 0.12 改为 0，最终保留量为 1 GiB。
+- 同一管理员 10 分钟上传上限 BATCH_WORKS_PER_10MIN 默认 6 改为 100。
+- 登记请求体 BATCH_DEVICE_BODY_BYTES 默认 64 KiB 改为 1 MiB，否则 100 件的计划 JSON 会超过 64 KiB。
+- CLI 不再读取 ~/.config/arenaofbias/batch-root，--dir 指定的批次目录本身是允许范围；新增 run --dir 批次目录，依次执行 plan、auth、upload。符号链接、硬链接、..、绝对路径、隐藏文件的拒绝保持不变。
+- check 229/0、全量 765/765。未合并、未部署、未改生产。
+
 ## 2026-12-22 · 收紧服务器旧副本清理规则（已授权提交、推送，未装到服务器）
 
 - `scripts/cleanup-retention.sh`：每个站点的旧副本只留 2 份，引导试运行旧副本留最新 2 份，构建暂存目录超过 3 天删除。数据库快照和归档仓库的规则不变。

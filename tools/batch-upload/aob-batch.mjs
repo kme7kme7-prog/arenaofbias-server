@@ -2,7 +2,6 @@
 // The upload token is never printed. auth/upload talk only to https://api.arenaofbias.icu.
 // plan reads GET /api/catalog on that same host to check promptVariant ids.
 import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +11,7 @@ import { parseStrictJson } from './json.mjs';
 import { LOCAL_LIMITS, assertBatchTotals, assertWorkBudget } from './limits.mjs';
 import { normalizeBatchId, normalizeWorkKey, planDigest } from './plan.mjs';
 import { assertPlanVariants, loadLiveVariants, variantsByTask } from './variants.mjs';
-import { openBatch, readLocalFile, readTree, realRoot, writeAtomicFile } from './walk.mjs';
+import { readLocalFile, readTree, realRoot, writeAtomicFile } from './walk.mjs';
 import { assertZipRuntime, storeZip } from './zip.mjs';
 
 const BANNED = new Set(['--token', '--endpoint', '--insecure', '--api', '-k']);
@@ -101,21 +100,13 @@ export async function logoutCommand(deps = {}) {
   console.log('已删除批量上传密钥');
 }
 
-export function loadAllowRoot(home = homedir()) {
-  const directory = join(home, '.config', 'arenaofbias');
-  let bytes;
-  try { bytes = readLocalFile(directory, 'batch-root', 64 * 1024); }
-  catch (error) {
-    if (error.code === 'ENOENT') throw new Error('请先在 ~/.config/arenaofbias/batch-root 写入唯一的允许根目录');
-    throw error;
-  }
-  const root = bytes.toString('utf8').split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith('#'));
-  if (!root) throw new Error('允许根目录为空');
-  return realRoot(resolve(root));
-}
-
-function locate(dir, home = homedir()) {
-  return openBatch(loadAllowRoot(home), dir);
+// The batch directory named by --dir is itself the allow root. There is no
+// separate root file. The directory must be a real directory, not a symlink,
+// and every file read below it still has to resolve inside it (walk.mjs).
+function locate(dir) {
+  if (!dir) throw new Error('请用 --dir 指定批次目录');
+  const batchDir = realRoot(resolve(dir));
+  return { root: batchDir, batchDir };
 }
 
 function ownUploaded(value) {
@@ -167,8 +158,8 @@ function loadManifest(batchDir) {
   return raw;
 }
 
-export async function buildPlan(dir, home = homedir(), deps = {}) {
-  const { batchDir } = locate(dir, home);
+export async function buildPlan(dir, deps = {}) {
+  const { batchDir } = locate(dir);
   const manifest = loadManifest(batchDir);
   normalizeBatchId(manifest.batch);
   assertBatchTotals({ works: manifest.works.length, compressed: 0, expanded: 0 });
@@ -254,15 +245,15 @@ function readPlanFile(batchDir) {
 }
 
 // status and cancel use this. They do not walk work files.
-export function readLocalState(dir, home = homedir()) {
-  const { batchDir } = locate(dir, home);
+export function readLocalState(dir) {
+  const { batchDir } = locate(dir);
   const { batch, state, uploaded } = readPlanFile(batchDir);
   return { batchDir, batch, payloadDigest: typeof state.payloadDigest === 'string' ? state.payloadDigest : '', uploaded };
 }
 
-export async function planCommand(dir, home = homedir(), deps = {}) {
+export async function planCommand(dir, deps = {}) {
   assertZipRuntime();
-  const built = await buildPlan(dir, home, deps);
+  const built = await buildPlan(dir, deps);
   checkpoint(built.batchDir, { ...built.packed.plan, payloadDigest: built.packed.digest, uploaded: {} });
   console.log(`${built.packed.digest} ${built.packed.plan.works.length}`);
   return built.packed.digest;
@@ -273,7 +264,6 @@ async function sleep(ms) {
 }
 
 export async function authCommand(dir, deps = {}) {
-  const home = deps.home ?? homedir();
   const request = deps.request ?? apiJson;
   const store = deps.storeSecret ?? storeSecret;
   const remove = deps.deleteSecret ?? deleteSecret;
@@ -282,7 +272,7 @@ export async function authCommand(dir, deps = {}) {
   const wait = deps.sleep ?? sleep;
   const clock = deps.now ?? Date.now;
   checkStore();
-  const built = await buildPlan(dir, home, deps);
+  const built = await buildPlan(dir, deps);
   const saved = readPlanFile(built.batchDir).state;
   if (saved.payloadDigest !== built.packed.digest) throw new Error('计划已变化，请重新执行 plan');
   let key;
@@ -337,13 +327,12 @@ export async function authCommand(dir, deps = {}) {
 const RETRY = new Set([429, 503]);
 
 export async function uploadCommand(dir, deps = {}) {
-  const home = deps.home ?? homedir();
   const request = deps.request ?? apiRequest;
   const read = deps.readSecret ?? readSecret;
   const checkStore = deps.assertStore ?? assertStore;
   const wait = deps.sleep ?? sleep;
   checkStore();
-  const built = await buildPlan(dir, home, deps);
+  const built = await buildPlan(dir, deps);
   const saved = readPlanFile(built.batchDir);
   if (saved.state.payloadDigest !== built.packed.digest) throw new Error('计划已变化，请重新执行 plan 和 auth');
   const token = await read(`grant:${built.packed.plan.batch}`);
@@ -383,13 +372,34 @@ export async function uploadCommand(dir, deps = {}) {
   }
 }
 
+// One command for the usual case: plan, register with the stored key, then upload.
+// The server refuses to register a batch id twice, so a rerun after an earlier
+// registration reuses the stored batch token instead of registering again, and
+// keeps the uploaded record so finished works are skipped.
+export async function runCommand(dir, deps = {}) {
+  assertZipRuntime();
+  const read = deps.readSecret ?? readSecret;
+  const built = await buildPlan(dir, deps);
+  let previous = null;
+  try { previous = readPlanFile(built.batchDir); } catch { previous = null; }
+  const samePlan = previous && previous.state.payloadDigest === built.packed.digest;
+  let grant = '';
+  if (samePlan) {
+    try { grant = await read(`grant:${built.packed.plan.batch}`); } catch { grant = ''; }
+  }
+  const uploaded = grant && samePlan ? previous.uploaded : {};
+  checkpoint(built.batchDir, { ...built.packed.plan, payloadDigest: built.packed.digest, uploaded });
+  console.log(`${built.packed.digest} ${built.packed.plan.works.length}`);
+  if (!grant) await authCommand(dir, deps);
+  await uploadCommand(dir, deps);
+}
+
 export async function statusCommand(dir, deps = {}) {
-  const home = deps.home ?? homedir();
   const request = deps.request ?? apiJson;
   const read = deps.readSecret ?? readSecret;
   const checkStore = deps.assertStore ?? assertStore;
   checkStore();
-  const state = readLocalState(dir, home);
+  const state = readLocalState(dir);
   const token = await read(`grant:${state.batch}`);
   const response = await request('GET', `/api/batch/${encodeURIComponent(state.batch)}`, {
     headers: { authorization: `Bearer ${token}` },
@@ -400,12 +410,11 @@ export async function statusCommand(dir, deps = {}) {
 }
 
 export async function cancelCommand(dir, deps = {}) {
-  const home = deps.home ?? homedir();
   const request = deps.request ?? apiJson;
   const read = deps.readSecret ?? readSecret;
   const checkStore = deps.assertStore ?? assertStore;
   checkStore();
-  const state = readLocalState(dir, home);
+  const state = readLocalState(dir);
   const token = await read(`grant:${state.batch}`);
   const response = await request('POST', `/api/batch/${encodeURIComponent(state.batch)}/cancel`, {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': '2' },
@@ -429,14 +438,15 @@ function main() {
   const run = {
     login: () => loginCommand(),
     logout: () => logoutCommand(),
-    plan: () => planCommand(parsed.dir, undefined, deps),
+    plan: () => planCommand(parsed.dir, deps),
     auth: () => authCommand(parsed.dir, deps),
     upload: () => uploadCommand(parsed.dir, deps),
+    run: () => runCommand(parsed.dir, deps),
     status: () => statusCommand(parsed.dir),
     cancel: () => cancelCommand(parsed.dir),
   }[command];
   if (!run || (!parsed.dir && !['login', 'logout'].includes(command))) {
-    console.log('用法: aob-batch login|logout|plan|auth|upload|status|cancel [--dir <允许根内的批次目录>]');
+    console.log('用法: aob-batch login|logout|run|plan|auth|upload|status|cancel [--dir <批次目录>]');
     process.exit(run ? 1 : 2);
   }
   run().catch((error) => die(error.message || '失败'));

@@ -164,6 +164,14 @@ async function grantFor(call, batch, body = html) {
   return { ...packed, token: polled.data.token, device: registered.data.device_code };
 }
 
+async function keyFor(call, who, label = 'test') {
+  const created = await call(who, 'POST', '/api/batch/keys', { json: { label } });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.tokenType, 'batch-key');
+  assert.match(created.data.token, /^aobk_/);
+  return created.data;
+}
+
 test('batch grant stays unverified while the cookie path still auto-verifies', async () => {
   await withPlatform(async ({ platform, call }) => {
     let queued = 0;
@@ -262,8 +270,9 @@ test('batch grant rejects scope changes, mixing, other users, and a changed role
       raw: granted.body, headers: { ...auth, 'idempotency-key': 'lamp-01' },
     });
     assert.equal(wrongTask.status, 403, JSON.stringify(wrongTask.data));
+    // Senior admins may approve too now, but this batch was already confirmed and consumed.
     const senior = await call('root', 'POST', '/api/batch/lamp02/approve', { json: { userCode: 'AAAAAAAAAA', payloadDigest: granted.digest } });
-    assert.equal(senior.status, 403);
+    assert.equal(senior.status, 404);
     const uploaded = await call(null, 'PUT', '/api/batch/lamp02/works/lamp-01', {
       raw: granted.body, headers: { ...auth, 'idempotency-key': 'lamp-01' },
     });
@@ -401,4 +410,238 @@ test('egress refuses private, metadata, and mixed DNS answers', async () => {
   assert.equal(metadata.ok, false);
   const failed = await resolvePublic('cdn.example', { lookup: async () => { throw new Error('servfail'); } });
   assert.equal(failed.ok, false);
+});
+
+test('batch upload keys: issue, list without plaintext, and refuse pure Bearer', async () => {
+  await withPlatform(async ({ platform, call }) => {
+    const created = await keyFor(call, 'mod', '夜间自动投稿');
+    assert.equal(created.label, '夜间自动投稿');
+    assert.ok(created.expiresAt);
+    assert.ok(created.createdAt);
+    const hash = sha(created.token);
+    assert.equal(platform.db.prepare('SELECT token_hash FROM batch_keys WHERE id = ?').get(created.id).token_hash, hash);
+    const listed = await call('mod', 'GET', '/api/batch/keys');
+    assert.equal(listed.status, 200, JSON.stringify(listed.data));
+    const mine = listed.data.keys.find((key) => key.id === created.id);
+    assert.ok(mine);
+    assert.equal(mine.label, '夜间自动投稿');
+    assert.equal(mine.token, undefined);
+    assert.equal(mine.tokenHash, undefined);
+    assert.equal(mine.hash, undefined);
+    assert.equal(JSON.stringify(listed.data).includes(created.token), false);
+    const others = await call('other', 'GET', '/api/batch/keys');
+    assert.equal(others.status, 200);
+    assert.equal(others.data.keys.some((key) => key.id === created.id), false);
+    const bearer = await call(null, 'GET', '/api/batch/keys', { headers: { authorization: 'Bearer aobb_x' } });
+    assert.equal(bearer.status, 401);
+    const bearerPost = await call(null, 'POST', '/api/batch/keys', { json: { label: 'x' }, headers: { authorization: 'Bearer aobk_x' } });
+    assert.equal(bearerPost.status, 403);
+    const revoked = await call('root', 'DELETE', `/api/batch/keys/${created.id}`);
+    assert.equal(revoked.status, 200, JSON.stringify(revoked.data));
+    assert.equal(platform.db.prepare('SELECT revoked_at FROM batch_keys WHERE id = ?').get(created.id).revoked_at != null, true);
+  });
+});
+
+test('a key registers directly to a batch grant and uploads stay unverified', async () => {
+  await withPlatform(async ({ platform, call }) => {
+    const key = await keyFor(call, 'mod', 'k1');
+    const packed = planFor('lampkey', html);
+    const registered = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    assert.equal(registered.data.tokenType, 'batch-grant');
+    assert.match(registered.data.token, /^aobb_/);
+    assert.equal(registered.data.batchId, 'lampkey');
+    assert.equal(registered.data.device_code, undefined);
+    assert.equal(registered.data.user_code, undefined);
+    assert.ok(platform.db.prepare('SELECT last_used_at FROM batch_keys WHERE id = ?').get(key.id).last_used_at);
+    assert.equal(platform.db.prepare("SELECT status FROM batch_devices WHERE batch_id = 'lampkey'").get().status, 'consumed');
+    const uploaded = await call(null, 'PUT', '/api/batch/lampkey/works/lamp-01', {
+      raw: packed.body, headers: { authorization: `Bearer ${registered.data.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
+    assert.equal(uploaded.data.status, 'unverified');
+    assert.equal(uploaded.data.moderation, 'pending');
+    const row = platform.db.prepare('SELECT status, show_gallery, show_arena, show_entertainment FROM works WHERE id = ?').get(uploaded.data.workId);
+    assert.equal(row.status, 'unverified');
+    assert.equal(row.show_gallery, 0);
+    assert.equal(row.show_arena, 0);
+    assert.equal(row.show_entertainment, 0);
+    assert.equal(platform.db.prepare('SELECT key_id FROM batch_grants WHERE batch_id = ?').get('lampkey').key_id, key.id);
+  });
+});
+
+test('key registration rejects other token kinds and grants stay batch-bound', async () => {
+  await withPlatform(async ({ call }) => {
+    const packed = planFor('lampcross', html);
+    for (const token of ['aobb_x', 'aobc_x', 'aobd_x']) {
+      const rejected = await call(null, 'POST', '/api/batch/device', {
+        json: { ...packed.plan, payloadDigest: packed.digest },
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(rejected.status, 403, token);
+      assert.equal(rejected.data.code, 'batch_forbidden', token);
+    }
+    const random = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: 'Bearer aobx_whatever' },
+    });
+    assert.equal(random.status, 401);
+    const key = await keyFor(call, 'mod', 'cross');
+    const first = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    const wrong = await call(null, 'PUT', '/api/batch/otherbatch/works/lamp-01', {
+      raw: Buffer.from(html), headers: { authorization: `Bearer ${first.data.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(wrong.status, 403);
+    assert.equal(wrong.data.code, 'batch_forbidden');
+  });
+});
+
+test('expired, revoked, and role-changed keys stop issuing and uploading', async () => {
+  await withPlatform(async ({ platform, call, staffId }) => {
+    const root = platform.db.prepare("SELECT * FROM users WHERE name = 'root'").get();
+
+    const expired = await keyFor(call, 'mod', 'expired');
+    platform.db.prepare('UPDATE batch_keys SET expires_at = 1 WHERE id = ?').run(expired.id);
+    const packed = planFor('lampkey2', html);
+    const expiredReg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${expired.token}` },
+    });
+    assert.equal(expiredReg.status, 403);
+    assert.equal(expiredReg.data.code, 'batch_forbidden');
+
+    const revoked = await keyFor(call, 'mod', 'revoked');
+    const issued = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${revoked.token}` },
+    });
+    assert.equal(issued.status, 200, JSON.stringify(issued.data));
+    const grantId = platform.db.prepare('SELECT id FROM batch_grants WHERE key_id = ?').get(revoked.id).id;
+    const revoke = await call('mod', 'DELETE', `/api/batch/keys/${revoked.id}`);
+    assert.equal(revoke.status, 200);
+    assert.equal(platform.db.prepare('SELECT revoked_at FROM batch_grants WHERE id = ?').get(grantId).revoked_at != null, true);
+    const revokedReg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...planFor('lampkey3', html).plan, payloadDigest: planFor('lampkey3', html).digest },
+      headers: { authorization: `Bearer ${revoked.token}` },
+    });
+    assert.equal(revokedReg.status, 403);
+    const deadUpload = await call(null, 'PUT', '/api/batch/lampkey2/works/lamp-01', {
+      raw: Buffer.from(html), headers: { authorization: `Bearer ${issued.data.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(deadUpload.status, 403);
+
+    const downKey = await keyFor(call, 'mod', 'downgrade');
+    const downGrant = await call(null, 'POST', '/api/batch/device', {
+      json: { ...planFor('lampkey4', html).plan, payloadDigest: planFor('lampkey4', html).digest },
+      headers: { authorization: `Bearer ${downKey.token}` },
+    });
+    assert.equal(downGrant.status, 200);
+    platform.auth.setRole(root, staffId, 'user');
+    const downReg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...planFor('lampkey5', html).plan, payloadDigest: planFor('lampkey5', html).digest },
+      headers: { authorization: `Bearer ${downKey.token}` },
+    });
+    assert.equal(downReg.status, 403);
+    const downUpload = await call(null, 'PUT', '/api/batch/lampkey4/works/lamp-01', {
+      raw: Buffer.from(html), headers: { authorization: `Bearer ${downGrant.data.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(downUpload.status, 403);
+    platform.auth.setRole(root, staffId, 'moderator');
+    const revivedReg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...planFor('lampkey6', html).plan, payloadDigest: planFor('lampkey6', html).digest },
+      headers: { authorization: `Bearer ${downKey.token}` },
+    });
+    assert.equal(revivedReg.status, 403);
+  });
+});
+
+test('promoting a moderator to admin invalidates their old key', async () => {
+  await withPlatform(async ({ platform, call, staffId }) => {
+    const root = platform.db.prepare("SELECT * FROM users WHERE name = 'root'").get();
+    const key = await keyFor(call, 'mod', 'promo');
+    platform.auth.setRole(root, staffId, 'admin');
+    const packed = planFor('lampkey7', html);
+    const reg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    assert.equal(reg.status, 403);
+    assert.equal(reg.data.code, 'batch_forbidden');
+  });
+});
+
+test('a senior admin can issue a key, register, and upload', async () => {
+  await withPlatform(async ({ platform, call }) => {
+    const key = await keyFor(call, 'root', 'admin-key');
+    const packed = planFor('lampadmin', html);
+    const reg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    assert.match(reg.data.token, /^aobb_/);
+    const uploaded = await call(null, 'PUT', '/api/batch/lampadmin/works/lamp-01', {
+      raw: packed.body, headers: { authorization: `Bearer ${reg.data.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
+    assert.equal(uploaded.data.status, 'unverified');
+    assert.equal(uploaded.data.moderation, 'pending');
+  });
+});
+
+test("one moderator's key cannot be used for another moderator's batch", async () => {
+  await withPlatform(async ({ call }) => {
+    const key = await keyFor(call, 'mod', 'a-key');
+    const packed = planFor('lampowner', html);
+    const reg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const otherView = await call('other', 'GET', '/api/batch/lampowner');
+    assert.equal(otherView.status, 404);
+    const otherCancel = await call('other', 'POST', '/api/batch/lampowner/cancel', { json: {} });
+    assert.equal(otherCancel.status, 404);
+  });
+});
+
+test('a moderator without a mailbox cannot issue a key or register with one', async () => {
+  await withPlatform(async ({ platform, call }) => {
+    const root = platform.db.prepare("SELECT * FROM users WHERE name = 'root'").get();
+    const noMail = await platform.auth.register('nomail', 'correct horse');
+    platform.auth.setRole(root, noMail.id, 'moderator');
+    await call('nomail', 'POST', '/api/auth/login', { json: { name: 'nomail', password: 'correct horse' } });
+    const created = await call('nomail', 'POST', '/api/batch/keys', { json: { label: 'x' } });
+    assert.equal(created.status, 403);
+    assert.equal(created.data.code, 'email_required');
+    const current = platform.auth.byId(noMail.id);
+    const token = 'aobk_direct';
+    platform.db.prepare(`INSERT INTO batch_keys (id, token_hash, user_id, role_security_version, label, created_at, expires_at) VALUES (?,?,?,?,?,?,?)`)
+      .run('direct-key', sha(token), current.id, current.role_security_version ?? 0, 'direct', Date.now(), Date.now() + 100000);
+    const packed = planFor('lampnomail', html);
+    const reg = await call(null, 'POST', '/api/batch/device', {
+      json: { ...packed.plan, payloadDigest: packed.digest },
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(reg.status, 403);
+    assert.equal(reg.data.code, 'email_required');
+  });
+});
+
+test('registration without a key still returns a device code for manual confirmation', async () => {
+  await withPlatform(async ({ call }) => {
+    const packed = planFor('lampoldflow', html);
+    const registered = await call(null, 'POST', '/api/batch/device', { json: { ...packed.plan, payloadDigest: packed.digest } });
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    assert.match(registered.data.device_code, /^aobc_/);
+    assert.equal(registered.data.token, undefined);
+    assert.ok(registered.data.user_code);
+  });
 });

@@ -67,19 +67,25 @@
 
 以后题库增减版本，以 `plan` 读到的 `promptVariants` 为准。缺了 id、写了不存在的 id，或写了中文标签，`plan` 都会停下来，并列出该题可用的 id 和标签。
 
-4. 用已登录的普通管理员账号打开 CLI 打印的确认页，对照完整摘要后再点确认。确认页必须属于 `https://api.arenaofbias.icu`，否则命令失败，不会把设备码写入凭据库。不要让自动化代替人确认。
+4. 两种确认方式任选其一：
+   - **密钥免确认（推荐，只需一次）**：用已绑定邮箱的管理员账号登录网站，打开 `/admin/batch.html` 的「批量上传密钥」区块，生成一把 `aobk_` 密钥（只显示一次，立即复制）。之后在 CLI 执行一次 `login` 把它存进操作系统凭据库，`auth` 登记时服务器直接签发 `aobb_` 上传令牌，不再打开确认页、不再轮询。
+   - **旧人工确认**：不带密钥登记时，用已登录的普通管理员账号打开 CLI 打印的确认页，对照完整摘要后再点确认。确认页必须属于 `https://api.arenaofbias.icu`，否则命令失败，不会把设备码写入凭据库。不要让自动化代替人确认。
 
 ## 命令
 
 程序在 `tools/batch-upload/aob-batch.mjs`。摘要算法在同目录的 `plan.mjs`，服务器通过 `server/batch-plan.mjs` 引用同一份，不另存一份。没有 `--token`、`--endpoint`、`--insecure`。地址固定为 `https://api.arenaofbias.icu`，校验 TLS，不跟随重定向。
 
 ```text
+node tools/batch-upload/aob-batch.mjs login
 node tools/batch-upload/aob-batch.mjs plan --dir <允许根内的批次目录>
 node tools/batch-upload/aob-batch.mjs auth --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs upload --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs status --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs cancel --dir <同一目录>
+node tools/batch-upload/aob-batch.mjs logout
 ```
+
+`login` 从终端隐藏输入一行 `aobk_` 密钥（不回显，不走命令参数和环境变量），存进操作系统凭据库，账户名 `key:upload`。`logout` 删除它。密钥只认 `aobk_` 前缀，其他前缀会拒绝。生成密钥后只显示一次，建议及时 `login` 保存。密钥默认 90 天过期，每人同时最多持有 3 把；吊销或过期后 `auth` 会失败。
 
 `plan` 会请求一次 `GET https://api.arenaofbias.icu/api/catalog`，只用来读取每道题的 `promptVariants`。没有参数可以改地址，也不发送作品或令牌。读失败时停止，不写 `plan.json`。失败包括连不上、状态不是 200、正文不是带 `questions` 数组的 JSON，以及整份题库都没有 `promptVariants` 字段（那样就无法判断哪些题要填 id）。空数组表示这道题没有多个版本，可以不写 `promptVariant`。题目不在题库里时，`plan` 不额外要求这个字段；上传时服务器仍会检查题目是否存在。核对用的是版本 **id**，标签只出现在错误说明里。
 
@@ -96,7 +102,9 @@ node tools/batch-upload/aob-batch.mjs cancel --dir <同一目录>
 
 超过上限时停止，不会把超出的那一个文件再读进内存。`status` 和 `cancel` 只读已经写好的 `plan.json` 里的批次编号，再从凭据库取令牌。作品目录或 `manifest.json` 之后被移走，仍然可以查询和取消。`auth` 和 `upload` 仍会重算摘要；文件变了就拒绝，避免传上一份没确认过的内容。
 
-`auth` 把设备码写入操作系统凭据库，终端只显示确认页、确认码和摘要。确认失败、轮询被拒或等待超时后会删掉设备码。进程被杀掉时，这次删除来不及执行，设备码会留到凭据库里，服务端大约 15 分钟后过期。凭据库不可用时命令失败，不会因此把令牌写进文件。
+`auth` 先从凭据库读取 `key:upload`，没有则提示先 `login`。带密钥登记时，服务器校验密钥存在、未吊销、未过期、账号仍是已绑定邮箱的管理员且角色未变，然后直接返回 `aobb_` 上传令牌；CLI 把它存进凭据库，直接进入上传，不再打开确认页、不再轮询。若连到的是旧服务器，仍会返回 `device_code`，CLI 保留原来的确认页轮询流程作为兼容路径。
+
+不带密钥的旧流程里，`auth` 把设备码写入操作系统凭据库，终端只显示确认页、确认码和摘要。确认失败、轮询被拒或等待超时后会删掉设备码。进程被杀掉时，这次删除来不及执行，设备码会留到凭据库里，服务端大约 15 分钟后过期。凭据库不可用时命令失败，不会因此把令牌写进文件。
 
 凭据库的秘密不放进命令参数：
 
@@ -116,6 +124,8 @@ Linux 需要 `secret-tool`。没有它就不能 `auth`、`upload`、`status` 或
 
 - 认证种类是 `batch-grant`。Cookie 会话里的管理员投稿、收件箱和高级管理员直传仍按现在的规则自动核验。
 - 每次上传都会重新检查角色、邮箱、吊销、过期、批次、题目和摘要。角色一变，旧授权失效；之后重新升为普通管理员也不会复活它。
+- 密钥 `aobk_` 只存 SHA-256，签发接口只返回一次明文；吊销密钥时，同时吊销它签出的未过期上传令牌。密钥默认 90 天过期，每人最多 3 把。
+- 密钥和上传令牌都要求账号仍是已绑定邮箱的普通或高级管理员。没有邮箱的 dots 高级管理员不能用这条通道。
 - 幂等键是账号 + 批次 + 作品键。摘要相同返回原来的作品；摘要不同返回 409。
 - 试点默认每批最多 10 件、压缩 100 MiB、解压 300 MiB。管理员免草稿次数不免除这些限额。服务器上的 `BATCH_MAX_*` 可以改这些默认值；CLI 不跟着改。
 - 磁盘或 inode 不足时返回 507。审查或截图队列过深时，在写入作品之前返回 429 或 503。

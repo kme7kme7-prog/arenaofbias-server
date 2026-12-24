@@ -9,7 +9,11 @@
     code, pre { font-family: ui-monospace, monospace; }
     pre { white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 0.75rem; }
     button { font: inherit; padding: 0.4rem 0.8rem; }
+    input { font: inherit; }
     .warn { color: #8a1f11; }
+    hr { margin: 2rem 0; border: none; border-top: 1px solid #ddd; }
+    .key-row { margin: 0.5rem 0; }
+    .key-token { background: #fdf6e3; border: 1px solid #e5d9a8; padding: 0.75rem; margin: 0.5rem 0; word-break: break-all; }
   </style>
 </head>
 <body>
@@ -20,6 +24,17 @@
     <button type="submit">查看摘要</button>
   </form>
   <div id="out"></div>
+
+  <hr>
+
+  <h2>批量上传密钥</h2>
+  <p>已绑定邮箱的管理员可以生成一把批量上传密钥（<code>aobk_</code> 开头），CLI 在 <code>login</code> 时保存后，<code>auth</code> 登记会直接签发上传令牌，不再打开本页。密钥只显示一次，请立即保存。</p>
+  <form id="create-key">
+    <label>标签（可选）<input id="key-label" autocomplete="off" maxlength="120" placeholder="例如：夜间自动投稿"></label>
+    <button type="submit">生成密钥</button>
+  </form>
+  <div id="key-once"></div>
+  <div id="keys"></div>
   <script src="/admin/batch.js"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@ import { closeSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, m
 import { tmpdir as osTmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { authCommand, loginCommand, logoutCommand, planCommand, readLocalState, statusCommand, cancelCommand } from '../tools/batch-upload/aob-batch.mjs';
+import { authCommand, loginCommand, logoutCommand, planCommand, runCommand, readLocalState, statusCommand, cancelCommand } from '../tools/batch-upload/aob-batch.mjs';
 import { loadLiveVariants, variantsByTask } from '../tools/batch-upload/variants.mjs';
 import { MAX_DARWIN_SECRET_BYTES, planCredentialCall } from '../tools/batch-upload/credentials.mjs';
 import { assertVerificationUrl } from '../tools/batch-upload/http.mjs';
@@ -170,7 +170,7 @@ test('metadata refuses symlinks, hard links, and fifos before reading or truncat
 
 test('a normal plan writes a regular plan.json and status does not need the work files', async () => {
   const box = fixture();
-  const digest = await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  const digest = await planCommand(box.batch, { loadVariants: box.loadVariants });
   assert.match(digest, /^[a-f0-9]{64}$/);
   const planStat = lstatSync(join(box.batch, 'plan.json'));
   assert.equal(planStat.isSymbolicLink(), false);
@@ -181,7 +181,7 @@ test('a normal plan writes a regular plan.json and status does not need the work
   assert.equal(saved.batch, 'lampcli');
   rmSync(join(box.batch, 'works'), { recursive: true, force: true });
   rmSync(join(box.batch, 'manifest.json'));
-  const state = readLocalState(box.batch, box.home);
+  const state = readLocalState(box.batch);
   assert.equal(state.batch, 'lampcli');
   assert.equal(state.payloadDigest, digest);
   const seen = [];
@@ -248,8 +248,9 @@ test('local batch limits match the server pilot defaults and stop before a huge 
   assert.equal(LOCAL_LIMITS.maxWorkExpanded, limits.unpackedBytes);
   assert.equal(LOCAL_LIMITS.maxFileBytes, limits.fileBytes);
   assert.equal(LOCAL_LIMITS.maxFilesPerWork, limits.files);
-  assert.doesNotThrow(() => assertBatchTotals({ works: 10, compressed: LOCAL_LIMITS.maxCompressed, expanded: LOCAL_LIMITS.maxExpanded }));
-  assert.throws(() => assertBatchTotals({ works: 11, compressed: 0, expanded: 0 }), /一批最多 10/);
+  assert.equal(LOCAL_LIMITS.maxWorks, 100);
+  assert.doesNotThrow(() => assertBatchTotals({ works: 100, compressed: LOCAL_LIMITS.maxCompressed, expanded: LOCAL_LIMITS.maxExpanded }));
+  assert.throws(() => assertBatchTotals({ works: 101, compressed: 0, expanded: 0 }), /一批最多 100/);
   assert.throws(() => assertBatchTotals({ works: 1, compressed: LOCAL_LIMITS.maxCompressed + 1, expanded: 0 }), /压缩体积超过上限/);
   assert.throws(() => assertBatchTotals({ works: 1, compressed: 0, expanded: LOCAL_LIMITS.maxExpanded + 1 }), /解压体积超过上限/);
   assert.doesNotThrow(() => assertWorkBudget({
@@ -263,12 +264,12 @@ test('local batch limits match the server pilot defaults and stop before a huge 
 
   const box = fixture();
   const env = box.env;
-  const works = Array.from({ length: 11 }, (_, index) => ({
+  const works = Array.from({ length: 101 }, (_, index) => ({
     key: `lamp-${index}`, task: 'one', dir: 'works/lamp-01', title: '台灯', modelId: 'ma', effort: 'High', providerId: 'official', harnessOther: 'local',
   }));
   writeFileSync(join(box.batch, 'manifest.json'), JSON.stringify({ batch: 'lampcli', works }));
   const tooMany = run(['plan', '--dir', box.batch], env);
-  assert.match(tooMany.stderr, /一批最多 10/);
+  assert.match(tooMany.stderr, /一批最多 100/);
   const big = join(box.batch, 'works', 'lamp-01', 'big.bin');
   const fd = openSync(big, 'w');
   ftruncateSync(fd, LOCAL_LIMITS.maxFileBytes + 1);
@@ -294,7 +295,7 @@ test('confirmation URL must stay on the fixed origin', () => {
 
 test('auth deletes the device code on failure and refuses a foreign confirmation page', async () => {
   const box = fixture();
-  await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  await planCommand(box.batch, { loadVariants: box.loadVariants });
   const stored = [];
   const deleted = [];
   const deps = {
@@ -412,7 +413,7 @@ test('plan rejects a missing, unknown, or labeled prompt variant and accepts an 
     batch: 'lampcli',
     works: [{ key: 'lamp-01', dir: 'works/lamp-01', title: '台灯', modelId: 'ma', effort: 'High', providerId: 'official', harnessOther: 'local', ...work }],
   }));
-  const plan = () => planCommand(box.batch, box.home, { loadVariants });
+  const plan = () => planCommand(box.batch, { loadVariants });
 
   manifest({ task: 'voxel-mountain-city' });
   await assert.rejects(plan, (error) => {
@@ -496,7 +497,7 @@ test('the plan command rejects a Chinese prompt label and does not write plan.js
 test('plan stops when the official catalog cannot be read', async () => {
   const box = fixture();
   const failing = async () => { throw new Error('无法读取官方题库，不能核对提示词版本'); };
-  await assert.rejects(() => planCommand(box.batch, box.home, { loadVariants: failing }), /无法读取官方题库/);
+  await assert.rejects(() => planCommand(box.batch, { loadVariants: failing }), /无法读取官方题库/);
   assert.equal(existsSync(join(box.batch, 'plan.json')), false);
 
   await assert.rejects(() => loadLiveVariants(async () => { throw new Error('connect'); }), /无法读取官方题库，不能核对提示词版本/);
@@ -543,7 +544,7 @@ test('logout removes the upload key', async () => {
 
 test('auth with a stored key sends Bearer and stores the grant without polling', async () => {
   const box = fixture();
-  await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  await planCommand(box.batch, { loadVariants: box.loadVariants });
   const calls = [];
   const stored = [];
   await authCommand(box.batch, {
@@ -567,7 +568,7 @@ test('auth with a stored key sends Bearer and stores the grant without polling',
 
 test('auth without a stored key tells the user to login first', async () => {
   const box = fixture();
-  await planCommand(box.batch, box.home, { loadVariants: box.loadVariants });
+  await planCommand(box.batch, { loadVariants: box.loadVariants });
   await assert.rejects(() => authCommand(box.batch, {
     home: box.home,
     loadVariants: box.loadVariants,
@@ -575,5 +576,93 @@ test('auth without a stored key tells the user to login first', async () => {
     readSecret() { throw new Error('系统凭据库里没有这次批次的授权'); },
     request() { throw new Error('should not request'); },
   }), /请先运行 login/);
+  box.cleanup();
+});
+
+test('planning works without any batch-root file and still refuses escapes', async () => {
+  const box = fixture();
+  rmSync(join(box.home, '.config'), { recursive: true, force: true });
+  const planned = run(['plan', '--dir', box.batch], box.env);
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.match(planned.stdout, /^[a-f0-9]{64} 1\n$/);
+
+  // A work directory may not climb out of the batch directory.
+  const outside = join(box.root, 'outside');
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, 'index.html'), '<html>outside</html>');
+  const manifest = (dir) => writeFileSync(join(box.batch, 'manifest.json'), JSON.stringify({
+    batch: 'lampcli',
+    works: [{ key: 'lamp-01', task: 'one', dir, title: '台灯', modelId: 'ma', effort: 'High', providerId: 'official', harnessOther: 'local' }],
+  }));
+  for (const dir of ['../outside', outside, 'works/../../outside', 'works\\lamp-01']) {
+    manifest(dir);
+    const escaped = run(['plan', '--dir', box.batch], box.env);
+    assert.notEqual(escaped.status, 0, dir);
+    assert.match(escaped.stderr, /相对路径|超出/);
+  }
+  manifest('works/lamp-01');
+
+  // A linked work directory that points outside is refused.
+  rmSync(join(box.batch, 'works', 'lamp-01'), { recursive: true });
+  symlinkSync(outside, join(box.batch, 'works', 'lamp-01'));
+  const linkedWork = run(['plan', '--dir', box.batch], box.env);
+  assert.notEqual(linkedWork.status, 0);
+  assert.match(linkedWork.stderr, /符号链接/);
+  rmSync(join(box.batch, 'works', 'lamp-01'));
+
+  // The batch directory itself may not be a symlink.
+  mkdirSync(join(box.batch, 'works', 'lamp-01'));
+  writeFileSync(join(box.batch, 'works', 'lamp-01', 'index.html'), '<html>ok</html>');
+  const alias = join(box.root, 'alias');
+  symlinkSync(box.batch, alias);
+  const linkedBatch = run(['plan', '--dir', alias], box.env);
+  assert.notEqual(linkedBatch.status, 0);
+  assert.match(linkedBatch.stderr, /符号链接/);
+
+  const usage = run([], box.env);
+  assert.match(usage.stdout, /run/);
+  box.cleanup();
+});
+
+test('run plans, registers with the stored key, and uploads in one command', async () => {
+  const box = fixture();
+  rmSync(join(box.home, '.config'), { recursive: true, force: true });
+  const secrets = new Map([['key:upload', 'aobk_upload-key']]);
+  const calls = [];
+  let registered = false;
+  const deps = {
+    loadVariants: box.loadVariants,
+    assertStore() {},
+    readSecret(account) {
+      if (!secrets.has(account)) throw new Error('missing ' + account);
+      return secrets.get(account);
+    },
+    storeSecret(account, secret) { secrets.set(account, secret); },
+    deleteSecret(account) { secrets.delete(account); },
+    request(method, path, options) {
+      calls.push([method, path, options.headers.authorization]);
+      if (method === 'POST' && path === '/api/batch/device') {
+        if (registered) return { status: 409, data: { error: '这个批次编号已经登记' } };
+        registered = true;
+        return { status: 200, data: { token: 'aobb_upload', tokenType: 'batch-grant', batchId: 'lampcli' } };
+      }
+      if (method === 'PUT') return { status: 201, headers: {}, body: Buffer.from(JSON.stringify({ workId: 'w1' })) };
+      throw new Error('unexpected ' + method + ' ' + path);
+    },
+  };
+  await runCommand(box.batch, deps);
+  assert.deepEqual(calls.map(([method, path]) => method + ' ' + path), [
+    'POST /api/batch/device',
+    'PUT /api/batch/lampcli/works/lamp-01',
+  ]);
+  assert.equal(calls[0][2], 'Bearer aobk_upload-key');
+  assert.equal(calls[1][2], 'Bearer aobb_upload');
+  const saved = JSON.parse(readFileSync(join(box.batch, 'plan.json'), 'utf8'));
+  assert.equal(saved.uploaded['lamp-01'], 'w1');
+
+  // Re-running does not register the same batch again and skips the finished work.
+  calls.length = 0;
+  await runCommand(box.batch, deps);
+  assert.deepEqual(calls, []);
   box.cleanup();
 });

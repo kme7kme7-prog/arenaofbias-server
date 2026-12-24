@@ -10,9 +10,8 @@
 
 ## 人先做的事
 
-1. 在自己的电脑上选定一个允许根目录，把绝对路径单独写进 `~/.config/arenaofbias/batch-root`。这个文件必须是普通文件，不能是符号链接或硬链接。不要把家目录设成允许根。
-2. 在这个根下面准备批次目录。每个作品一个子目录，入口是 `index.html`。不要放 `.env`、`.git`、`.ssh`、密钥、符号链接或硬链接。
-3. 写 `manifest.json`。它只描述投稿事实。`pipeline`、`role`、`autoVerify`、`publish`、`show_gallery` 即使写了也会被服务器丢掉，不能用来关闭审查或打开画廊。作品键不能重复，也不能是 `__proto__`、`constructor`、`prototype` 以及 `__defineGetter__` 这一类对象特殊名。
+1. 准备一个批次目录。每个作品一个子目录，入口是 `index.html`，批次目录里放 `manifest.json`。不要放 `.env`、`.git`、`.ssh`、密钥、符号链接或硬链接。不再需要 `~/.config/arenaofbias/batch-root`。`--dir` 指定的批次目录本身就是允许范围：批次目录如果是符号链接会被拒绝；作品目录必须是批次内的相对路径，不能是绝对路径，也不能含 `..`；批次目录里的符号链接、硬链接、隐藏文件（如 `.env`）和 `.git`、`.ssh`、密钥类文件仍会被拒绝；每个文件打开前后都会核对真实路径，真实路径必须落在批次目录内部。
+2. 写 `manifest.json`。它只描述投稿事实。`pipeline`、`role`、`autoVerify`、`publish`、`show_gallery` 即使写了也会被服务器丢掉，不能用来关闭审查或打开画廊。作品键不能重复，也不能是 `__proto__`、`constructor`、`prototype` 以及 `__defineGetter__` 这一类对象特殊名。
 
 没有多个提示词版本的题目可以不写 `promptVariant`。题目在官方题库里有 `promptVariants` 时，必须写其中的 **id**，不能写中文标签。例如 `long` 是 id，`长提示词` 是标签；写成标签会在 `plan` 时失败。
 
@@ -67,7 +66,7 @@
 
 以后题库增减版本，以 `plan` 读到的 `promptVariants` 为准。缺了 id、写了不存在的 id，或写了中文标签，`plan` 都会停下来，并列出该题可用的 id 和标签。
 
-4. 两种确认方式任选其一：
+3. 两种确认方式任选其一：
    - **密钥免确认（推荐，只需一次）**：用已绑定邮箱的管理员账号登录网站，打开 `/admin/batch.html` 的「批量上传密钥」区块，生成一把 `aobk_` 密钥（只显示一次，立即复制）。之后在 CLI 执行一次 `login` 把它存进操作系统凭据库，`auth` 登记时服务器直接签发 `aobb_` 上传令牌，不再打开确认页、不再轮询。
    - **旧人工确认**：不带密钥登记时，用已登录的普通管理员账号打开 CLI 打印的确认页，对照完整摘要后再点确认。确认页必须属于 `https://api.arenaofbias.icu`，否则命令失败，不会把设备码写入凭据库。不要让自动化代替人确认。
 
@@ -77,7 +76,13 @@
 
 ```text
 node tools/batch-upload/aob-batch.mjs login
-node tools/batch-upload/aob-batch.mjs plan --dir <允许根内的批次目录>
+node tools/batch-upload/aob-batch.mjs run --dir <批次目录>
+```
+
+平时只要两条命令：第一次 `login` 保存密钥，之后每批一条 `run`。`run` 依次执行 `plan`、`auth`、`upload`。同一批次中断后可以再跑一次 `run`：如果 `plan.json` 摘要没变、凭据库里还有这批的上传令牌，就不再重新登记（服务器不允许同一批次编号登记两次），已经传完的作品会跳过。需要分步时仍可单独执行：
+
+```text
+node tools/batch-upload/aob-batch.mjs plan --dir <批次目录>
 node tools/batch-upload/aob-batch.mjs auth --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs upload --dir <同一目录>
 node tools/batch-upload/aob-batch.mjs status --dir <同一目录>
@@ -95,7 +100,7 @@ node tools/batch-upload/aob-batch.mjs logout
 
 本地限额与服务器试点默认值、普通上传单件上限对齐，命令行不读取 `BATCH_MAX_*`。服务器若改了这些变量，可能比 CLI 更严或更松：
 
-- 每批最多 10 件
+- 每批最多 100 件
 - 压缩合计 100 MiB，解压合计 300 MiB
 - 单件压缩 30 MiB，单件解压 150 MiB，单件最多 2000 个文件，单个文件 50 MiB
 - `manifest.json` 和 `plan.json` 各自最多 16 MiB，这只是本地读取上限
@@ -127,7 +132,7 @@ Linux 需要 `secret-tool`。没有它就不能 `auth`、`upload`、`status` 或
 - 密钥 `aobk_` 只存 SHA-256，签发接口只返回一次明文；吊销密钥时，同时吊销它签出的未过期上传令牌。密钥默认 90 天过期，每人最多 3 把。
 - 密钥和上传令牌都要求账号仍是已绑定邮箱的普通或高级管理员。没有邮箱的 dots 高级管理员不能用这条通道。
 - 幂等键是账号 + 批次 + 作品键。摘要相同返回原来的作品；摘要不同返回 409。
-- 试点默认每批最多 10 件、压缩 100 MiB、解压 300 MiB。管理员免草稿次数不免除这些限额。服务器上的 `BATCH_MAX_*` 可以改这些默认值；CLI 不跟着改。
+- 默认每批最多 100 件、压缩 100 MiB、解压 300 MiB。管理员免草稿次数不免除这些限额。服务器上的 `BATCH_MAX_*` 可以改这些默认值；CLI 不跟着改。
 - 磁盘或 inode 不足时返回 507。审查或截图队列过深时，在写入作品之前返回 429 或 503。
 - 截图出网会拒绝私网、链路本地、云元数据和重绑定后的地址。作品页面仍使用现有内容隔离。
 

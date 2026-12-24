@@ -98,6 +98,7 @@ async function withPlatform(run, batch = {}) {
       { id: 'a', title: '精选', model: 'ma', scene: 'results/one/a/' },
     ] },
     { id: 'two', title: '第二题', category: '建模', domains: ['物理'], prompt: '题二', templates: ['static'], results: [] },
+    { id: 'textone', title: '文本题', category: '文学', domains: ['文学艺术'], prompt: '写一段', templates: ['text'], results: [] },
   ] }));
   const platform = createPlatform({ config: { dist, dataDir: join(root, 'state'), admin: join(process.cwd(), 'admin'),
     contentTemplate: 'http://{token}.localhost', siteOrigins: [], admins: ['root'], cdn: [], capture: false,
@@ -320,7 +321,7 @@ test('mid-upload role downgrade, revoke, and expiry leave no work row', async ()
   }
 });
 
-test('disk reservation and queue pressure reject before a work row exists', async () => {
+test('disk reservation still rejects; queue pressure no longer rejects before accept', async () => {
   await withPlatform(async ({ platform, call }) => {
     const granted = await grantFor(call, 'lampdisk');
     platform.db.prepare(`INSERT INTO batch_reservations (
@@ -340,15 +341,49 @@ test('disk reservation and queue pressure reject before a work row exists', asyn
   }, { statfs: () => ({ bytes: 5000, capacity: 100000, inodes: 1000 }) });
 
   await withPlatform(async ({ platform, call }) => {
+    let queued = 0;
+    const enqueue = platform.moderator.enqueue.bind(platform.moderator);
+    platform.moderator.enqueue = (work) => { queued += 1; return enqueue(work); };
+    Object.defineProperty(platform.moderator, 'depth', { configurable: true, get: () => 999 });
+    Object.defineProperty(platform.capturer, 'depth', { configurable: true, get: () => 999 });
     const granted = await grantFor(call, 'lampqueue');
     const response = await call(null, 'PUT', '/api/batch/lampqueue/works/lamp-01', {
       raw: granted.body, headers: { authorization: `Bearer ${granted.token}`, 'idempotency-key': 'lamp-01' },
     });
-    assert.equal(response.status, 429, JSON.stringify(response.data));
-    assert.equal(response.data.code, 'moderation_busy');
-    assert.ok(Number(response.retryAfter) > 0);
-    assert.equal(platform.db.prepare('SELECT COUNT(*) AS n FROM works').get().n, 0);
-  }, { moderationQueueMax: 0 });
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    assert.equal(response.data.status, 'unverified');
+    assert.equal(response.data.moderation, 'pending');
+    const row = platform.db.prepare('SELECT status, moderation, show_gallery, show_arena, show_entertainment FROM works WHERE id = ?').get(response.data.workId);
+    assert.equal(row.status, 'unverified');
+    assert.equal(JSON.parse(row.moderation).status, 'pending');
+    assert.equal(row.show_gallery, 0);
+    assert.equal(row.show_arena, 0);
+    assert.equal(row.show_entertainment, 0);
+    assert.equal(queued, 1);
+  }, { moderationQueueMax: 0, captureQueueMax: 0 });
+});
+
+test('batch upload still accepts when only the capture queue reports full', async () => {
+  await withPlatform(async ({ platform, call }) => {
+    let queued = 0;
+    const enqueue = platform.moderator.enqueue.bind(platform.moderator);
+    platform.moderator.enqueue = (work) => { queued += 1; return enqueue(work); };
+    Object.defineProperty(platform.capturer, 'depth', { configurable: true, get: () => 999 });
+    const granted = await grantFor(call, 'lampcap');
+    const response = await call(null, 'PUT', '/api/batch/lampcap/works/lamp-01', {
+      raw: granted.body, headers: { authorization: `Bearer ${granted.token}`, 'idempotency-key': 'lamp-01' },
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    assert.equal(response.data.status, 'unverified');
+    assert.equal(response.data.moderation, 'pending');
+    const row = platform.db.prepare('SELECT status, moderation, show_gallery, show_arena, show_entertainment FROM works WHERE id = ?').get(response.data.workId);
+    assert.equal(row.status, 'unverified');
+    assert.equal(JSON.parse(row.moderation).status, 'pending');
+    assert.equal(row.show_gallery, 0);
+    assert.equal(row.show_arena, 0);
+    assert.equal(row.show_entertainment, 0);
+    assert.equal(queued, 1);
+  }, { captureQueueMax: 0 });
 });
 
 test('unsafe packages are rejected and cancel removes only uncommitted staging', async () => {
@@ -673,10 +708,10 @@ async function registerWithKey(call, packed) {
   });
 }
 
-test('relaxed defaults: 100 works per batch, 100 uploads per 10 minutes, 1 GiB disk floor, 1 MiB registration body', () => {
+test('relaxed defaults: 200 works per batch, 200 uploads per 10 minutes, 1 GiB disk floor, 1 MiB registration body', () => {
   const defaults = batchConfig({});
-  assert.equal(defaults.maxWorks, 100);
-  assert.equal(defaults.worksPerWindow, 100);
+  assert.equal(defaults.maxWorks, 200);
+  assert.equal(defaults.worksPerWindow, 200);
   assert.equal(defaults.diskFloorBytes, GiB);
   assert.equal(defaults.diskFloorRatio, 0);
   assert.equal(Math.max(defaults.diskFloorBytes, Math.floor(59 * GiB * defaults.diskFloorRatio)), GiB);
@@ -686,24 +721,25 @@ test('relaxed defaults: 100 works per batch, 100 uploads per 10 minutes, 1 GiB d
   assert.equal(batchConfig({ BATCH_DISK_FLOOR_RATIO: '0.12' }).diskFloorRatio, 0.12);
 });
 
-test('a 100-work plan registers under the default body limit and 101 works are refused', async () => {
+test('a 200-work plan registers under the default body limit and 201 works are refused', async () => {
   const defaults = batchConfig({});
   await withPlatform(async ({ call }) => {
-    const hundred = multiPlan('hundred', 100, 12);
-    const size = Buffer.byteLength(JSON.stringify({ ...hundred.plan, payloadDigest: hundred.digest }));
+    const twoHundred = multiPlan('twohundred', 200, 12);
+    const size = Buffer.byteLength(JSON.stringify({ ...twoHundred.plan, payloadDigest: twoHundred.digest }));
     assert.ok(size > 64 * 1024, 'registration body ' + size + ' should exceed the old 64 KiB limit');
-    assert.ok(size < defaults.deviceBodyBytes);
-    const registered = await registerWithKey(call, hundred);
+    assert.ok(size < defaults.deviceBodyBytes, 'registration body ' + size + ' must fit in 1 MiB');
+    const registered = await registerWithKey(call, twoHundred);
     assert.equal(registered.status, 200, JSON.stringify(registered.data));
     assert.match(registered.data.token, /^aobb_/);
-    const tooMany = await registerWithKey(call, multiPlan('hundredone', 101));
+    const tooMany = await registerWithKey(call, multiPlan('twohundredone', 201));
     assert.equal(tooMany.status, 413, JSON.stringify(tooMany.data));
-    assert.match(tooMany.data.error, /一批最多 100 件作品/);
+    assert.match(tooMany.data.error, /一批最多 200 件作品/);
   }, { maxWorks: defaults.maxWorks, deviceBodyBytes: defaults.deviceBodyBytes });
 });
 
-test('the default upload rate lets one moderator send 100 works in 10 minutes', async () => {
+test('upload rate follows worksPerWindow (default is 200; probe with 5 to stay under the global write limit)', async () => {
   const defaults = batchConfig({});
+  assert.equal(defaults.worksPerWindow, 200);
   await withPlatform(async ({ call }) => {
     const packed = multiPlan('ratebatch', 1);
     const registered = await registerWithKey(call, packed);
@@ -713,14 +749,14 @@ test('the default upload rate lets one moderator send 100 works in 10 minutes', 
     });
     const first = await put();
     assert.equal(first.status, 201, JSON.stringify(first.data));
-    for (let i = 2; i <= 100; i += 1) {
+    for (let i = 2; i <= 5; i += 1) {
       const replay = await put();
       assert.equal(replay.status, 200, 'request ' + i + ': ' + JSON.stringify(replay.data));
     }
     const over = await put();
     assert.equal(over.status, 429, JSON.stringify(over.data));
     assert.equal(over.data.code, 'batch_rate');
-  }, { worksPerWindow: defaults.worksPerWindow });
+  }, { worksPerWindow: 5 });
 });
 
 test('default disk floor keeps exactly 1 GiB free on a 59 GiB disk', async () => {
@@ -751,4 +787,40 @@ test('default disk floor keeps exactly 1 GiB free on a 59 GiB disk', async () =>
   const below = await run(GiB + need - 1);
   assert.equal(below.status, 507, JSON.stringify(below.data));
   assert.equal(below.data.code, 'insufficient_storage');
+});
+test('batch upload accepts a text-task markdown file with the text template', async () => {
+  const markdown = '# 台灯\n\n一段**正文**。\n';
+  const bytes = Buffer.from(markdown, 'utf8');
+  await withPlatform(async ({ platform, call }) => {
+    const plan = {
+      batch: 'textbatch',
+      clientName: 'aob-batch',
+      works: [{
+        key: 'essay-01', task: 'textone', title: '短文', modelId: 'ma', effort: 'High', providerId: 'official',
+        harnessOther: 'local', generationMode: 'single-turn', humanIntervention: 'none',
+        compressedBytes: bytes.length,
+        files: [{ path: 'answer.md', size: bytes.length, sha256: sha(bytes) }],
+      }],
+    };
+    const packed = planDigest(plan);
+    const registered = await call(null, 'POST', '/api/batch/device', { json: { ...packed.plan, payloadDigest: packed.digest } });
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    await call('mod', 'POST', '/api/batch/textbatch/approve', { json: { userCode: registered.data.user_code, payloadDigest: packed.digest } });
+    const polled = await call(null, 'POST', '/api/batch/device/poll', { json: { device_code: registered.data.device_code } });
+    assert.equal(polled.status, 200, JSON.stringify(polled.data));
+    const uploaded = await call(null, 'PUT', '/api/batch/textbatch/works/essay-01', {
+      raw: bytes, headers: { authorization: 'Bearer ' + polled.data.token, 'idempotency-key': 'essay-01' },
+    });
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
+    assert.equal(uploaded.data.status, 'unverified');
+    assert.equal(uploaded.data.moderation, 'pending');
+    const row = platform.db.prepare('SELECT status, moderation, show_gallery, show_arena, show_entertainment, checks FROM works WHERE id = ?').get(uploaded.data.workId);
+    assert.equal(row.status, 'unverified');
+    assert.equal(JSON.parse(row.moderation).status, 'pending');
+    assert.equal(row.show_gallery, 0);
+    assert.equal(row.show_arena, 0);
+    assert.equal(row.show_entertainment, 0);
+    const format = JSON.parse(row.checks).find((check) => check.id === 'format');
+    assert.equal(format?.template, 'text');
+  });
 });

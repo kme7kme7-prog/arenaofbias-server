@@ -1,3 +1,10 @@
+## 2026-12-24 · 批量上传队列满仍收下 + 文本题 + 每批 200（只开 PR）
+
+- 去掉批量 PUT 因审查/截图队列深度拒收；仍先入库再 moderator.enqueue，状态保持未核验、审查 pending、三面关闭。BATCH_MODERATION_QUEUE_MAX=64 / CAPTURE=32 配置值未改。
+- BATCH_MAX_WORKS 与 BATCH_WORKS_PER_10MIN 默认 100→200；CLI maxWorks 同步。压缩/解压/磁盘 1G 不动。200 件登记 JSON 仍小于 1 MiB。
+- 文本题：CLI 单文件 .txt/.md/.markdown/.pdf 发原始字节；服务端按 isTextTask 用 text 模板。PDF 题传 HTML 仍拒绝，不放宽校验。
+- 未合并、未部署、未改生产。
+
 ## 2026-12-24 · 放宽管理员批量上传并简化命令行（只开 PR，未合并、未部署）
 
 - 每批最多 10 件改为 100 件：服务器 BATCH_MAX_WORKS 默认值和 CLI limits.mjs 的 maxWorks。一批压缩 100 MiB、解压 300 MiB、单件上限不变。

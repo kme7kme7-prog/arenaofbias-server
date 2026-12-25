@@ -11,9 +11,11 @@
 ## 人先做的事
 
 1. 准备一个批次目录。每个作品一个子目录，入口是 `index.html`，批次目录里放 `manifest.json`。不要放 `.env`、`.git`、`.ssh`、密钥、符号链接或硬链接。不再需要 `~/.config/arenaofbias/batch-root`。`--dir` 指定的批次目录本身就是允许范围：批次目录如果是符号链接会被拒绝；作品目录必须是批次内的相对路径，不能是绝对路径，也不能含 `..`；批次目录里的符号链接、硬链接、隐藏文件（如 `.env`）和 `.git`、`.ssh`、密钥类文件仍会被拒绝；每个文件打开前后都会核对真实路径，真实路径必须落在批次目录内部。
-2. 写 `manifest.json`。它只描述投稿事实。`pipeline`、`role`、`autoVerify`、`publish`、`show_gallery` 即使写了也会被服务器丢掉，不能用来关闭审查或打开画廊。作品键不能重复，也不能是 `__proto__`、`constructor`、`prototype` 以及 `__defineGetter__` 这一类对象特殊名。
+2. 写 `manifest.json`。它只描述投稿事实。字段见下面的「manifest.json 字段」；有不知道的字段，先按「不知道的字段先问用户」问清楚，再写清单。`pipeline`、`role`、`autoVerify`、`publish`、`show_gallery` 即使写了也会被服务器丢掉，不能用来关闭审查或打开画廊。作品键不能重复，也不能是 `__proto__`、`constructor`、`prototype` 以及 `__defineGetter__` 这一类对象特殊名。
 
 没有多个提示词版本的题目可以不写 `promptVariant`。题目在官方题库里有 `promptVariants` 时，必须写其中的 **id**，不能写中文标签。例如 `long` 是 id，`长提示词` 是标签；写成标签会在 `plan` 时失败。
+
+下面两段 JSON 只是格式示例。里面的 `generationMode: single-turn`、`humanIntervention: none`、`providerId: official`、`effort: High`、`harnessId: claude-code` 都只是示例值，不是默认值，不要照抄；按用户确认的实际情况填写。
 
 ```json
 {
@@ -65,6 +67,53 @@
 - `q-346be7b35d9f3e6a` — 忒修斯之船 · 3D
 
 以后题库增减版本，以 `plan` 读到的 `promptVariants` 为准。缺了 id、写了不存在的 id，或写了中文标签，`plan` 都会停下来，并列出该题可用的 id 和标签。
+
+### manifest.json 字段
+
+批次级：
+
+| 字段 | 要求 |
+| --- | --- |
+| `batch` | 批次编号。字母或数字开头，只能含字母、数字、`_`、`-`，最长 64；不能是 `__proto__`、`constructor` 这类特殊名。已经登记过的批次编号不能再登记一次；同一批中断后续传时沿用原编号，由 `run` 接着传，不要重新登记 |
+| `works` | 作品数组，每件一个对象 |
+
+每件作品：
+
+| 字段 | 要求 |
+| --- | --- |
+| `key` | 作品键，规则同批次编号，同一批内不能重复 |
+| `dir` | 作品目录，批次内的相对路径，不能是绝对路径，不能含 `..` 或反斜杠 |
+| `task` | 题目 id，不能是 `__new__` |
+| `title` | 作品标题，最多 40 字。留空时服务器用模型名和档位生成默认标题 |
+| `summary` | 简介，最多 200 字，可不写 |
+| `modelId` | 数据包里登记的模型 id。和 `modelName` 至少填一个。写了不存在的 id，上传时返回「所选模型不存在」 |
+| `modelName` | 没有 `modelId` 时填写的模型名称，最多 60 字。名称或别名能对上登记模型时，按该登记模型记录 |
+| `vendor` | 厂商，最多 40 字。只在自填且未登记的 `modelName` 上保留 |
+| `effort` | 推理档位，必填，最多 20 字。登记的档位是 `Low`、`Medium`、`High`、`XHigh`、`Max`、`Ultra`、`Ultracode`、`Persistent`，大小写不敏感，会归一成这个写法；其他非空写法原样保留 |
+| `providerId` | 服务商，必填。只能是 `official`（官方）或 `unofficial`（非官方）。其他值上传时返回「所选服务商不存在」 |
+| `harnessId` | 数据包里登记的 Harness id。和 `harnessOther` 至少填一个，两者不能同时填。写了不存在的 id，上传时返回「所选Harness不存在」 |
+| `harnessOther` | 没登记的 Harness 名称，最多 40 字 |
+| `generationMode` | 生成方式：`single-turn`（单轮）或 `multi-turn`（多轮）。服务器允许留空，但留空的非文字作品不会进入盲评池。历史值 `agent` 不能新写，写了返回 400 |
+| `humanIntervention` | 人工介入程度：`none`（仅初始提示，未修改代码）、`prompt-guided`（人工提示与指导，未改代码）、`code-edited`（人工修改了代码）。服务器允许留空，但留空或不是 `none` 的非文字作品不会进入盲评池 |
+| `promptVariant` | 提示词版本 **id**。题目在官方题库里有 `promptVariants` 时必填，没有时可不写 |
+| `note` | 补充说明，最多 1000 字，可不写 |
+
+CLI 只从清单里取上表这些字段（加上 `key`）。其他字段不会进入计划：`pipeline`、`role`、`autoVerify`、`publish`、`show_gallery` 这类字段即使写了也会被丢掉。
+
+**缺省行为要特别注意：** `modelId`/`modelName`、`effort`、`providerId`、`harnessId`/`harnessOther` 缺了，登记时服务器会拒绝。`generationMode` 和 `humanIntervention` 缺了，`plan`、登记和上传都不会报错，作品会以空值入库。命令没有报错，不代表这两项已经填对。批量上传不会替它们补成 `single-turn` 或 `none`。
+
+### 不知道的字段先问用户
+
+写 `manifest.json` 之前，逐件核对上表字段。用户没有明确说过、作品目录和已有记录里也看不出来的投稿事实，先问用户，拿到回答后再写清单，再运行 `plan`、`run` 或 `upload`。至少要问清：
+
+- 生成方式 `generationMode`：是一轮生成（`single-turn`），还是多轮对话或多次迭代（`multi-turn`）？
+- 人工介入 `humanIntervention`：是否无人工介入，只有最初的提示词（`none`）；还是过程中有人工提示或指导但没改代码（`prompt-guided`）；还是人工修改了代码（`code-edited`）？
+- 服务商 `providerId`：调用的是官方服务（`official`）还是非官方渠道（`unofficial`）？
+- 模型 `modelId`、推理档位 `effort`、Harness（`harnessId` 或 `harnessOther`）；题目有多个提示词版本时，还要问用的是哪个版本 id。
+
+不要把所有作品都写成 `single-turn`、`none` 或 `official`。本文示例里的这些值只是示例，不是默认值。按用户对这一批或这一件的回答填写，不同作品可以不同。一批作品情况相同时可以一起问，但要让用户确认适用于哪些作品。
+
+还有字段不知道、用户还没回答时，停下来继续问，不要写清单，也不要运行 `plan`、`run` 或 `upload`。不要一声不吭直接上传，也不要自己猜一个值填进去。用户明确说某项不知道或不想填时，把这件事告诉用户，说明留空的后果（`generationMode` 或 `humanIntervention` 留空时，非文字作品不会进入盲评池），由用户决定是否留空后再继续。
 
 3. 两种确认方式任选其一：
    - **密钥免确认（推荐，只需一次）**：用已绑定邮箱的管理员账号登录网站，打开 `/admin/batch.html` 的「批量上传密钥」区块，生成一把 `aobk_` 密钥（只显示一次，立即复制）。之后在 CLI 执行一次 `login` 把它存进操作系统凭据库，`auth` 登记时服务器直接签发 `aobb_` 上传令牌，不再打开确认页、不再轮询。

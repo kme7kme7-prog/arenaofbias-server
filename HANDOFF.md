@@ -1,3 +1,10 @@
+## 2026-12-25 · 批量上传 skill 写清 manifest 字段并要求先提问（只开 PR）
+
+- 只改说明：`tools/batch-upload/package/skill/SKILL.md`、`tools/batch-upload/package/使用说明.md`、`tools/batch-upload/README.md`、`docs/batch-upload.md`。仓库根目录没有 `skill/SKILL.md`；独立包里的 `skill/SKILL.md` 来自 `tools/batch-upload/package/skill/SKILL.md`。
+- 写清 manifest 投稿字段和允许值。标明示例里的 `single-turn` / `none` / `official` 只是示例，不是默认值。不知道的字段必须先问用户，再写清单、再上传；字段未知时不要一声不吭直接上传。
+- 未改 CLI 或服务端行为。`generationMode`、`humanIntervention` 缺失时，plan、登记和上传仍不报错，以空值入库。
+- 未合并、未部署、未改生产或线上数据。
+
 ## 2026-12-24 · 批量上传队列满仍收下 + 文本题 + 每批 200（只开 PR）
 
 - 去掉批量 PUT 因审查/截图队列深度拒收；仍先入库再 moderator.enqueue，状态保持未核验、审查 pending、三面关闭。BATCH_MODERATION_QUEUE_MAX=64 / CAPTURE=32 配置值未改。

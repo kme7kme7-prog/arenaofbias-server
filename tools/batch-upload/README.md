@@ -2,7 +2,7 @@
 
 普通管理员在本地目录里准备一批作品，由人在网站上核对完整摘要后再上传；也可以先在网站生成一把 `aobk_` 批量上传密钥，`login` 保存后 `auth` 登记直接拿到上传令牌，免去每批一次的人工确认。作品保持未核验、待内容审查，不会因为调用者是管理员就自动公开。
 
-完整步骤、限制和明确不要做的事见 [docs/batch-upload.md](../../docs/batch-upload.md)。
+完整步骤、限制和明确不要做的事见 [docs/batch-upload.md](../../docs/batch-upload.md)。`manifest.json` 要写的字段（含 `generationMode`、`humanIntervention`、`providerId`）见该文档的「manifest.json 字段」。有不知道的字段，先问用户，再写清单、再上传；不要一声不吭直接上传。
 
 需要 Node.js ≥ 22.13。ZIP 校验用的 `zlib.crc32` 从 22.2.0 起才有；更旧的版本会在 `plan` 时直接失败。
 

@@ -50,7 +50,7 @@ function fixture() {
   return { arena, catalog, library, db, vote, selected, config, close() { db.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-test('published boards require 21 comparisons per entry and omit the mixed model without changing the fit', async () => {
+test('single-question boards lower only the display threshold and keep excluded opponents in the fit', async () => {
   const f = fixture();
   try {
     f.vote('ah', 'b', 20);
@@ -69,12 +69,12 @@ test('published boards require 21 comparisons per entry and omit the mixed model
       assert.ok(internal.rows.some(r => r.key.startsWith(key)), 'mixed opponents still inform the fit');
       for (const options of [{ by }, { by, task: f.selected }, { by, category: 'design' }, { by, audience: 'curated' }]) {
         const board = await f.arena.leaderboardSnapshot(options);
-        assert.equal(board.minimumGames, 21);
-        assert.ok(board.rows.every(r => r.games >= 21 && !r.key.startsWith(key)));
+        assert.equal(board.minimumGames, options.task ? 10 : 21);
+        assert.ok(board.rows.every(r => r.games >= board.minimumGames && !r.key.startsWith(key)));
         assert.deepEqual(board.rows.map(r => r.rank), board.rows.map((_, i) => i + 1));
         assert.deepEqual(board.unranked, []);
         assert.ok(board.rows.some(r => r.key === (by === 'config' ? 'a|low' : 'a')));
-        if (by === 'config') assert.ok(!board.rows.some(r => r.key === 'a|high'));
+        if (by === 'config') assert.equal(board.rows.some(r => r.key === 'a|high'), Boolean(options.task));
         if (!options.task && !options.category && !options.audience) {
           assert.deepEqual(board.standings.design, Object.fromEntries(board.rows.map(r => [r.key, r.rank])));
           for (const row of board.rows) assert.equal(row.score, internal.rows.find(r => r.key === row.key).score);

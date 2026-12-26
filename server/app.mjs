@@ -133,7 +133,9 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
       return list.map((question) => {
         const subcategory = validSubcategory(question.category, subcats.get(question.id));
         if (subcategory === 'PDF' || (Array.isArray(question.templates) && question.templates.includes('pdf'))) {
-          return { ...question, templates: ['static'] };
+          // Older public clients only know the static picker. Advertise the actual upload
+          // format separately so a cached client can still render the question.
+          return { ...question, templates: ['static'], uploadTemplate: 'pdf' };
         }
         return question;
       });
@@ -153,6 +155,8 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     return [...mapped, ...backendQuestions(statuses)];
   };
   const curated = createCurated({ db, catalog, library, questions });
+  // This revision also tracks task_subcategories, which determines PDF uploads for packaged tasks.
+  const questionMetaRevision = (includeTrial) => `${solveStatusRevision()}${includeTrial ? `|${curated.revision()}` : ''}`;
   const arena = createArena({ db, catalog, library, limits, revision: catalogRevision, curated });
   const qualification = createQualification({ db, catalog, library, auth });
   const management = createReview({ catalog, library, questions, adminService, auth, qualification });
@@ -308,7 +312,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
     ...versionInfo(snapshot), serverVersion, providers: snapshot.providers(), domains: includeTrial ? GUIDED_DOMAINS : DOMAINS, domainGroups: includeTrial ? GUIDED_DOMAIN_GROUPS : DOMAIN_GROUPS,
     site: siteInfo(), works: (await galleryList(null, snapshot, { includeTrial })).map(withoutMine),
     questions: withSolveStatuses(catalog.withSnapshot(() => questions.all(null, { includeAuthorId: includeTrial }).filter((question) => !isArenaOnlyQuestion(question)).map(withoutMine)), includeTrial),
-  }), { revision: includeTrial ? () => `${catalogRevision()}|${solveStatusRevision()}|${curated.revision()}` : catalogRevision });
+  }), { revision: () => `${catalogRevision()}|${questionMetaRevision(includeTrial)}` });
   const publicCatalog = buildCatalog(false);
   const guidedCatalog = buildCatalog(true);
   // Separate from the legacy catalog: two permission scopes, no per-user fields.
@@ -430,7 +434,7 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   // Signed-out bootstrap is the same for everyone, so it is built once per generation.
   // Signed-in requests never touch it. private keeps CDNs from storing it.
   const anonymousBootstrap = (lite, includeTrial = false) => createSharedJson({
-    strict: () => `${activityRevision()}${includeTrial ? `|${solveStatusRevision()}|${curated.revision()}` : ''}|${capturer.available}|${moderator.enabled}`,
+    strict: () => `${activityRevision()}|${questionMetaRevision(includeTrial)}|${capturer.available}|${moderator.enabled}`,
     loose: () => String(activityChanges().revision),
     read: () => bootstrap(null, { lite, includeTrial }),
     ttl: config.bootstrapCacheMs ?? 15_000,

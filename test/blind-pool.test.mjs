@@ -181,6 +181,7 @@ test('prompt variants never cross-match and configuration keys stay shared', asy
       const row = f.db.prepare('SELECT a_work, b_work FROM matches WHERE id = ?').get(match.id);
       const a = f.library.work('one', row.a_work), b = f.library.work('one', row.b_work);
       assert.equal(a.promptVariant, b.promptVariant);
+      assert.equal(match.promptVariant, a.promptVariant);
       assert.notEqual(entityKey(a), entityKey(b));
       assert.notEqual(a.id, 'lone');
       assert.notEqual(b.id, 'lone');

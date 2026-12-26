@@ -37,8 +37,9 @@ const GUIDED_BASIS_USER_ID = '2b2170691c51c6c8';
 // 40-entry cutoff so ordinary multi-model boards cannot block session requests.
 const RANK_WORKER_ENTRY_THRESHOLD = 40;
 const LEADERBOARD_MINIMUM_GAMES = 21;
+const TASK_MINIMUM_GAMES = 10;
 const EXCLUDED_LEADERBOARD_MODEL = 'x:claude opus 5.5 + 9 个 deepseek v4.1 flash 1017 子智能体';
-const publishedRows = (rows) => rows.filter((row) => row.games >= LEADERBOARD_MINIMUM_GAMES
+const publishedRows = (rows, minimumGames = LEADERBOARD_MINIMUM_GAMES) => rows.filter((row) => row.games >= minimumGames
   && row.key.split('|')[0] !== EXCLUDED_LEADERBOARD_MODEL).map((row, i) => ({ ...row, rank: i + 1 }));
 export const pairKey = (taskId, a, b) => `${taskId}:${[a, b].sort().join('+')}`;
 const token = () => `m${randomBytes(16).toString('hex')}`;
@@ -624,7 +625,8 @@ export function createArena({ db, catalog, library, limits, random = Math.random
         const data = await leaderboard({ ...options, snapshot: archive });
         if (data.scoring?.version >= 3) return data;
         // Display eligibility never removes ballots or changes matchmaking's live fit.
-        const result = { ...data, minimumGames: LEADERBOARD_MINIMUM_GAMES, rows: publishedRows(data.rows), unranked: [] };
+        const minimumGames = data.task && !options.weightedTrial ? TASK_MINIMUM_GAMES : LEADERBOARD_MINIMUM_GAMES;
+        const result = { ...data, minimumGames, rows: publishedRows(data.rows, minimumGames), unranked: [] };
         if (data.standings) {
           result.standings = {};
           for (const category of Object.keys(data.standings)) {
@@ -724,6 +726,8 @@ export function createArena({ db, catalog, library, limits, random = Math.random
       return {
         id,
         task: taskId,
+        // Both sides were drawn from the same prompt version. Do not expose either work's ID.
+        ...(a.promptVariant ? { promptVariant: a.promptVariant } : {}),
         a: `${library.originOf(tokens[0])}/`,
         b: `${library.originOf(tokens[1])}/`,
         // Canvas framing per side so the parent can crop the iframe; the saved camera

@@ -11,12 +11,12 @@ test('review relay restricts credentials and review requests, preserving upstrea
     for await (const chunk of req) chunks.push(chunk);
     received.push({ authorization: req.headers.authorization, body: Buffer.concat(chunks).toString() });
     res.writeHead(upstreamStatus, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(upstreamStatus === 200 ? { status: 'completed', model: 'deepseek-flash' } : { error: { code: 'resource_unavailable' } }));
+    res.end(JSON.stringify(upstreamStatus === 200 ? { object: 'chat.completion', model: 'deepseek-v4.1-flash-1214' } : { error: { code: 'resource_unavailable' } }));
   });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
-  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}/v1/responses`;
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}/v1/chat/completions`;
   const relay = createModerationRelay({ apiKey: 'test-key', request: (url, options, callback) => {
-    assert.equal(url, 'https://api.deepseek.com/responses');
+    assert.equal(url, 'https://api.modelarts-maas.com/openai/v1/chat/completions');
     return request(upstreamUrl, options, callback);
   } });
   await new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
@@ -24,8 +24,8 @@ test('review relay restricts credentials and review requests, preserving upstrea
     await Promise.all([relay, upstream].map((server) => new Promise((resolve) => server.close(resolve))));
   });
   const base = `http://127.0.0.1:${relay.address().port}`;
-  const payload = { model: 'deepseek-flash', reasoning: { effort: 'high' }, input: [{ role: 'user', content: 'safe fixture' }] };
-  const send = (body, key = 'test-key') => fetch(`${base}/v1/responses`, {
+  const payload = { model: 'deepseek-v4.1-flash-1214', reasoning_effort: 'low', messages: [{ role: 'user', content: 'safe fixture' }] };
+  const send = (body, key = 'test-key') => fetch(`${base}/v1/chat/completions`, {
     method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body,
   });
   assert.equal((await send(JSON.stringify(payload), 'wrong-key')).status, 401);
@@ -37,7 +37,7 @@ test('review relay restricts credentials and review requests, preserving upstrea
   const result = await send(JSON.stringify(payload));
   assert.equal(result.status, 200);
   assert.equal(result.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await result.json(), { status: 'completed', model: 'deepseek-flash' });
+  assert.deepEqual(await result.json(), { object: 'chat.completion', model: 'deepseek-v4.1-flash-1214' });
   assert.deepEqual(received[0], { authorization: 'Bearer test-key', body: JSON.stringify(payload) });
   upstreamStatus = 429;
   const busy = await send(JSON.stringify(payload));

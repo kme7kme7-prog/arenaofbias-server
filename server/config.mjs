@@ -8,6 +8,7 @@ import { validateContentOrigin } from './content-path.mjs';
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env;
 const int = (value, fallback) => (/^\d+$/.test(value ?? '') ? Number(value) : fallback);
+const yuan = (value, fallback) => (/^\d+(?:\.\d+)?$/.test(value ?? '') ? Number(value) : fallback);
 const list = (value, fallback) => (value ?? fallback).split(',').map((item) => item.trim()).filter(Boolean);
 
 export function parseTrustProxy(value = '') {
@@ -96,9 +97,14 @@ export const config = {
     enabled: env.CONTENT_MODERATION === '1',
     // Only the review key: another provider's key in the environment is never sent to the review API.
     apiKey: env.MODERATION_API_KEY || '',
-    baseUrl: env.MODERATION_BASE_URL || 'https://api.deepseek.com',
-    model: env.MODERATION_MODEL || 'deepseek-flash',
-    reasoningEffort: env.MODERATION_REASONING_EFFORT || 'high',
+    baseUrl: env.MODERATION_BASE_URL || 'https://api.modelarts-maas.com/openai/v1',
+    model: env.MODERATION_MODEL || 'deepseek-v4.1-flash-1214',
+    reasoningEffort: env.MODERATION_REASONING_EFFORT || 'low',
+    // Lifetime spending cap for the review API in yuan, counted at these prices (yuan per million
+    // tokens, the provider's peak rate without cache discounts, so the real bill stays below it).
+    budgetYuan: yuan(env.MODERATION_BUDGET_YUAN, 100),
+    inputPrice: yuan(env.MODERATION_PRICE_INPUT, 2),
+    outputPrice: yuan(env.MODERATION_PRICE_OUTPUT, 8),
     // Model reviews in flight at once; screenshots still run one at a time in the capture queue.
     concurrency: Math.max(1, int(env.MODERATION_CONCURRENCY, 2)),
     // Who decides new submissions: machine (default), dots, or dots-review-only.

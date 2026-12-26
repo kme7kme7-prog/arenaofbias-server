@@ -129,11 +129,41 @@ const complete = (capture) => Boolean(capture?.captures?.first && capture?.captu
 
 const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_PAYLOAD = 44 * 1024 * 1024;
+// Caps the answer and its reasoning, and with them the worst-case price of one call.
+const MAX_OUTPUT_TOKENS = 8000;
+// Measured at about 1000 tokens for the largest images; part of the worst-case price of one call.
+const IMAGE_TOKENS = 1200;
 const ATTEMPT_TIMEOUT = 5 * 60e3;
 const ATTEMPTS = 3;
 // Worth another attempt: rate limits, server errors, timeouts, dropped connections, and the
 // blank or broken JSON the provider documents for its JSON output.
 const TRANSIENT = /^api_(?:http_(?:408|429|5\d\d)|timeout|network|invalid_result)$/;
+
+// The connection was never made, so nothing can have been billed.
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+
+// A lifetime spending cap per provider address, in millionths of a yuan (tokens times yuan per
+// million tokens). The worst case is booked before a call and corrected afterwards, so parallel
+// calls and restarts cannot pass the cap. Raising MODERATION_BUDGET_YUAN continues the same total.
+export function createModerationBudget(db, settings = {}) {
+  const limit = Math.round((settings.budgetYuan ?? 100) * 1e6);
+  const provider = String(settings.baseUrl ?? '').replace(/\/+$/, '');
+  const read = db.prepare('SELECT micro_yuan FROM moderation_spend WHERE provider = ?');
+  const add = db.prepare(`INSERT INTO moderation_spend (provider, micro_yuan, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(provider) DO UPDATE SET micro_yuan = micro_yuan + excluded.micro_yuan, updated_at = excluded.updated_at`);
+  const spent = () => read.get(provider)?.micro_yuan ?? 0;
+  return {
+    get spentYuan() { return spent() / 1e6; },
+    reserve(amount) {
+      if (spent() + amount > limit) {
+        console.warn(`自动审核费用已达上限 ${limit / 1e6} 元，投稿转人工复核。`);
+        throw new Error('api_budget_exhausted');
+      }
+      add.run(provider, amount, Date.now());
+    },
+    settle(reserved, actual) { add.run(provider, actual - reserved, Date.now()); },
+  };
+}
 
 // The provider does not promise strict schema enforcement, so the answer is checked here.
 function parseResult(text) {
@@ -158,7 +188,7 @@ function inputFor(work, library, capture, maxPageBytes = MAX_PAGE_BYTES) {
     generationMode: work.generationMode, humanIntervention: work.humanIntervention,
     pageText: staticTextOf(html), renderedText: capture.texts });
   if (text.length > 100000) throw new Error('text_too_large');
-  const input = [{ type: 'input_text', text }];
+  const input = [{ type: 'text', text }];
   let encoded = 0;
   for (const name of [work.cover, capture.captures.first, capture.captures.mobile, capture.late.first, capture.late.mobile].filter(Boolean)) {
     const mime = name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
@@ -166,17 +196,18 @@ function inputFor(work, library, capture, maxPageBytes = MAX_PAGE_BYTES) {
     // The provider takes 48 MiB per request body; base64 grows images by a third.
     encoded += Math.ceil(data.length / 3) * 4;
     if (data.length > 20 * 1024 * 1024 || encoded > MAX_IMAGE_PAYLOAD) throw new Error('image_too_large');
-    input.push({ type: 'input_image', image_url: `data:${mime};base64,${data.toString('base64')}`, detail: 'high' });
+    input.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${data.toString('base64')}`, detail: 'high' } });
   }
   return input;
 }
 
 // routing: { current, timeoutMs } from createModerationMode. Without it every
 // pending work is the machine's, exactly as before routing existed.
-export function createModerator({ config, library, capturer, onChange = () => {}, routing = null }) {
+export function createModerator({ config, library, capturer, onChange = () => {}, routing = null, budget = null }) {
   const settings = config.moderation ?? {};
   const maxPageBytes = config.captureOptions?.maxPageBytes ?? MAX_PAGE_BYTES;
   const concurrency = Math.max(1, settings.concurrency ?? 2);
+  const cost = (input, output) => Math.ceil(input * (settings.inputPrice ?? 2) + output * (settings.outputPrice ?? 8));
   const retryDelayMs = settings.retryDelayMs ?? 10_000;
   let closed = false;
   // Aborts every model call and retry wait on close.
@@ -218,14 +249,17 @@ export function createModerator({ config, library, capturer, onChange = () => {}
 
   async function review(work, capture) {
     if (!settings.apiKey) throw new Error('api_key_missing');
-    const endpoint = new URL('responses', `${settings.baseUrl.replace(/\/+$/, '')}/`);
+    const endpoint = new URL('chat/completions', `${settings.baseUrl.replace(/\/+$/, '')}/`);
     if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(endpoint.hostname))) throw new Error('endpoint_invalid');
-    const body = JSON.stringify({ model: settings.model, reasoning: { effort: settings.reasoningEffort ?? 'high' }, max_output_tokens: 25000,
-      instructions: RULES, input: [{ role: 'user', content: inputFor(work, library, capture, maxPageBytes) }],
-      text: { format: { type: 'json_schema', name: 'content_review', strict: true, schema: SCHEMA } } });
+    const content = inputFor(work, library, capture, maxPageBytes);
+    const format = { type: 'json_schema', json_schema: { name: 'content_review', strict: true, schema: SCHEMA } };
+    const body = JSON.stringify({ model: settings.model, reasoning_effort: settings.reasoningEffort ?? 'low', max_tokens: MAX_OUTPUT_TOKENS,
+      messages: [{ role: 'system', content: RULES }, { role: 'user', content }], response_format: format });
+    // Bytes are an upper bound for tokens: a token covers at least one byte.
+    const worst = cost(Buffer.byteLength(RULES + content[0].text + JSON.stringify(format)) + (content.length - 1) * IMAGE_TOKENS + 200, MAX_OUTPUT_TOKENS);
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const result = await ask(endpoint, body);
+        const result = await ask(endpoint, body, worst);
         return attempt > 1 ? { ...result, attempts: attempt } : result;
       } catch (error) {
         if (attempt >= ATTEMPTS || !TRANSIENT.test(error.message) || stop.signal.aborted) throw error;
@@ -234,7 +268,9 @@ export function createModerator({ config, library, capturer, onChange = () => {}
     }
   }
 
-  async function ask(endpoint, body) {
+  async function ask(endpoint, body, worst) {
+    // Stays booked in full when the bill is unknown: a timeout, a dropped connection, a missing usage.
+    budget?.reserve(worst);
     const transport = (error) => new Error(stop.signal.aborted ? 'cancelled' : error.name === 'TimeoutError' ? 'api_timeout' : 'api_network');
     let response;
     let text;
@@ -244,16 +280,26 @@ export function createModerator({ config, library, capturer, onChange = () => {}
         headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' },
       });
       text = await response.text();
-    } catch (error) { throw transport(error); }
-    if (!response.ok) throw new Error(`api_http_${response.status}`);
+    } catch (error) {
+      if (NOT_SENT.has(error.cause?.code)) budget?.settle(worst, 0);
+      throw transport(error);
+    }
+    if (!response.ok) {
+      // ModelArts.81011 is the provider's own safety filter, on the request or on a finished answer.
+      if (text.includes('ModelArts.81011')) throw new Error('api_content_filter');
+      budget?.settle(worst, 0);
+      throw new Error(`api_http_${response.status}`);
+    }
     let data;
     try { data = JSON.parse(text); } catch { throw new Error('api_invalid_result'); }
+    const { prompt_tokens: input, completion_tokens: output } = data.usage ?? {};
+    if (Number.isFinite(input) && Number.isFinite(output)) budget?.settle(worst, cost(input, output));
+    const choice = data.choices?.[0];
     // The provider's own safety filter stopped the answer: likely risky material, so people look first.
-    if (data.incomplete_details?.reason === 'content_filter') throw new Error('api_content_filter');
-    if (data.status !== 'completed') throw new Error('api_incomplete');
-    const blocks = (data.output ?? []).filter((item) => item.type === 'message').flatMap((item) => item.content ?? []);
-    if (blocks.some((item) => item.type === 'refusal')) throw new Error('api_refusal');
-    return { ...parseResult(blocks.filter((item) => item.type === 'output_text').map((item) => item.text).join('')),
+    if (choice?.finish_reason === 'content_filter') throw new Error('api_content_filter');
+    if (choice?.finish_reason !== 'stop') throw new Error('api_incomplete');
+    if (choice.message?.refusal) throw new Error('api_refusal');
+    return { ...parseResult(String(choice.message?.content ?? '')),
       source: 'automatic', model: data.model ?? settings.model, responseId: data.id ?? null, usage: data.usage ?? null,
       coverage: 'page-text,frame-text,cover,desktop,mobile,late' };
   }
@@ -262,7 +308,8 @@ export function createModerator({ config, library, capturer, onChange = () => {}
     // Store a code, never provider bodies or messages that might contain secrets.
     const code = /^(api_|capture_|page_|text_|image_|endpoint_)/.test(error.message) ? error.message : 'request_failed';
     return { status: 'review', source: 'automatic', error: code, model: settings.model,
-      reason: code === 'api_content_filter' ? '模型服务的安全过滤拦截了送审内容，请人工复核。' : '自动内容审查未完成，请人工复核或重新审查。' };
+      reason: code === 'api_content_filter' ? '模型服务的安全过滤拦截了送审内容，请人工复核。'
+        : code === 'api_budget_exhausted' ? '自动审核的模型费用已达上限，请人工复核。' : '自动内容审查未完成，请人工复核或重新审查。' };
   }
 
   async function drain() {

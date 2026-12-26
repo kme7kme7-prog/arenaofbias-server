@@ -1,3 +1,9 @@
+## 2026-12-27 · 自动审核改用华为云 MaaS，累计上限 100 元
+
+- 审核接口由 DeepSeek 官方换为华为云 MaaS `deepseek-v4.1-flash-1214`，思考强度 low。该接口没有 `/responses`，请求与解析改为 `/chat/completions`，`max_tokens` 8000。
+- 新增累计费用上限 `MODERATION_BUDGET_YUAN`（默认 100，不按月清零）：请求前预扣最坏费用、返回后结算，到上限转人工（`api_budget_exhausted`）。迁移 v66 新增 `moderation_spend` 表。
+- 本节写于提交前，部署结果以服务器回执和 `/root/deploy-log.tsv` 为准。[本轮归档](docs/archive/2026-12-27-maas-moderation-wsnxxxs.md)
+
 ## 2026-12-26 · 盲评题面、PDF 投稿与拒绝状态
 
 - 盲评返回本组提示词版本。正式目录补充 PDF 投稿格式，保留旧版字段。拒绝作者编辑内容已拒的作品。[本轮归档](docs/archive/2026-12-26-gallery-flows-kme7kme7-prog.md)

@@ -954,6 +954,12 @@ const MIGRATIONS = [
       db.exec('ALTER TABLE batch_grants ADD COLUMN key_id TEXT');
     }
   },
+  // What automatic review has cost so far, per provider address (see createModerationBudget).
+  (db) => db.exec(`CREATE TABLE IF NOT EXISTS moderation_spend (
+    provider TEXT PRIMARY KEY,
+    micro_yuan INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );`),
 ];
 
 // Exported so tests can build databases at an intermediate schema version.

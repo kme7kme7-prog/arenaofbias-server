@@ -542,13 +542,21 @@ EdgeOne 和浏览器可能缓存了旧的 301（301 是永久重定向）。是�
 [Service]
 Environment="CONTENT_MODERATION=1"
 Environment="CAPTURE=1"
-Environment="MODERATION_BASE_URL=https://api.deepseek.com"
-Environment="MODERATION_MODEL=deepseek-flash"
-# 可选：MODERATION_REASONING_EFFORT（默认 high）、MODERATION_CONCURRENCY（默认 2）。
+Environment="MODERATION_BASE_URL=https://api.modelarts-maas.com/openai/v1"
+Environment="MODERATION_MODEL=deepseek-v4.1-flash-1214"
+Environment="MODERATION_REASONING_EFFORT=low"
+Environment="MODERATION_BUDGET_YUAN=100"
+# 可选：MODERATION_CONCURRENCY（默认 2）、MODERATION_PRICE_INPUT / MODERATION_PRICE_OUTPUT（默认 2 / 8 元每百万 token）。
 # MODERATION_API_KEY 写入 server-secrets.env（见本文开头），不写在这里；不再读取 OPENAI_API_KEY。
 ```
 
-调用 DeepSeek 官方 Responses 兼容接口 `POST https://api.deepseek.com/responses`。`deepseek-flash` 由 DeepSeek-V4.1-Flash 提供，支持图片输入；思考强度 `reasoning.effort=high`。正式服务器能直连 `api.deepseek.com` 时不需要 6.1 的 relay 与 SSH tunnel；从 relay 切回直连时，把 moderation.conf 的 `MODERATION_BASE_URL` 改回上面的地址，并在 `server-secrets.env` 换上 DeepSeek 密钥，daemon-reload 后重启。
+调用华为云 MaaS 的 OpenAI 兼容接口 `POST https://api.modelarts-maas.com/openai/v1/chat/completions`（该地址没有 `/responses`）。`deepseek-v4.1-flash-1214` 支持图片输入和 `json_schema` 输出；思考强度 `reasoning_effort=low`，`max_tokens=8000`。接口限流为每秒 4 次。正式服务器能直连 `api.modelarts-maas.com` 时不需要 6.1 的 relay 与 SSH tunnel；从 relay 切回直连时，把 moderation.conf 的 `MODERATION_BASE_URL` 改回上面的地址，并在 `server-secrets.env` 换上对应密钥，daemon-reload 后重启。
+
+费用上限 `MODERATION_BUDGET_YUAN` 是累计值，不按月清零。已用金额存在 `moderation_spend` 表，按 `MODERATION_BASE_URL` 分别累计，单位为百万分之一元。每次请求（含重试）前先按最坏情况预扣，返回后按实际 token 结算；超时、断线、被安全过滤拦截或响应没有 usage 时保留预扣。单价固定按高峰价、不计缓存折扣，所以记账不低于账单，停用时实际花费通常还没到上限。剩余额度放不下一次最坏情况时不再调用模型，结果记 `api_budget_exhausted` 转人工，日志写「自动审核费用已达上限」。继续使用就调高该值并重启，已用金额接着累计。上限只管本服务的调用，同一密钥在别处的消费不计入。查看已用金额：
+
+```bash
+node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("/www/wwwroot/arenaofbias-server/.data/platform.db",{readOnly:true}).prepare("SELECT provider, micro_yuan/1e6 AS yuan FROM moderation_spend").all())'
+```
 
 生产启用截图和自动审核时，必须安装能被后端进程 `import('playwright')` 解析的 Playwright 及 Chrome，并保证服务账号可以启动浏览器；只在其他前端目录安装 Playwright 不保证后端可用。本服务不新增 npm 依赖声明，截图所需组件作为部署环境单独准备。`CAPTURE_BROWSER` 默认 `chrome`，对应本机 Chrome；所装 Playwright 必须支持 `routeWebSocket`。启动会实际探测导入和浏览器启动，并打印一次「自动截图可用」「自动截图不可用」或「自动截图已关闭」。
 
@@ -579,13 +587,13 @@ WebGL 作品在截图机上走 SwiftShader 软件渲染，本身就慢。截图 
 
 审核在截图前先看入口 HTML 的文件大小：超过 `CAPTURE_MAX_PAGE_BYTES` 直接记 `page_too_large`，入口文件不存在记 `page_missing`，都转人工且不进截图队列。普通截图（非审核）遇到超大入口页同样跳过，作品显示文字封面。判断依据是入口文件，与原来送审时的 5MB 检查一致，不是整个作品包的大小。
 
-先在隔离环境确认两档截图及 DeepSeek Responses 接口的结构化响应；真实调用会计费，本地回归可使用模拟接口。用测试投稿确认公开列表/原作品源/媒体均被限制，作者与管理员可预览，自动通过后公开，疑似与错误转人工。后台人工通过内容理由选填，空白保存「人工复核通过」；拒绝理由必填。
+先在隔离环境确认两档截图及 审核接口的结构化响应；真实调用会计费，本地回归可使用模拟接口。用测试投稿确认公开列表/原作品源/媒体均被限制，作者与管理员可预览，自动通过后公开，疑似与错误转人工。后台人工通过内容理由选填，空白保存「人工复核通过」；拒绝理由必填。
 
 管理员直传与收件箱「登记并发布」视为管理员已完成人工内容审核：保存 approved / human、管理员名与「管理员上传」理由，写审计后一步核验发布，不送模型审查。仅登记收件箱仍走自动内容审核。普通作品核验接口在内容未放行时返回 409「请先完成内容审核」。
 
 截图机器需能显示中文；Debian 可安装 `fonts-noto-cjk`，用 `fc-list :lang=zh` 确认可用，并用实际截图核对。缺少中文字体时，页面 innerText 仍可能正确，但图片中的文字会显示为方框，导致模型交人工；安装后需让截图浏览器重新启动。
 
-429、5xx、单次 5 分钟超时、连接中断和空白或无效 JSON 最多共试 3 次（间隔 10 秒、20 秒），仍失败转人工；400/401/402/422、未完成、拒答不重试。DeepSeek 自身安全过滤拦截（`incomplete_details.reason=content_filter`）记 `api_content_filter` 转人工。模型判通过却标出具体风险类别时按自相矛盾转人工。最多 2 件同时等模型，截图仍逐件进行。密钥缺失、余额不足（`api_http_402`）、`CAPTURE=0`、浏览器不可用均会进入人工队列；不要以「上传成功」判断审查完成。旧作品标记 legacy，默认不批量重审。送审涵盖声明、页面文字、封面和两档首屏，不覆盖整包及全部交互。
+429、5xx、单次 5 分钟超时、连接中断和空白或无效 JSON 最多共试 3 次（间隔 10 秒、20 秒），仍失败转人工；400/401/402/422、未完成、拒答不重试。服务商自身安全过滤拦截（`finish_reason=content_filter` 或错误码 `ModelArts.81011`）记 `api_content_filter` 转人工。模型判通过却标出具体风险类别时按自相矛盾转人工。最多 2 件同时等模型，截图仍逐件进行。密钥缺失、余额不足、费用到上限（`api_budget_exhausted`）、`CAPTURE=0`、浏览器不可用均会进入人工队列；不要以「上传成功」判断审查完成。旧作品标记 legacy，默认不批量重审。送审涵盖声明、页面文字、封面和两档首屏，不覆盖整包及全部交互。
 
 关闭 `CONTENT_MODERATION` 会停止自动队列，新作品走旧流程，已有待审/拒绝作品仍保持限制。退回不理解 v19 内容状态的旧代码会公开这些作品，不能直接只回滚代码；须先停写并按备份流程恢复兼容数据库及文件，或保留支持内容访问限制的版本。
 
@@ -614,9 +622,9 @@ sudo -u <服务用户> DATA_DIR=<服务的 DATA_DIR> node scripts/moderation-tok
 
 ### 6.1 独立审查服务器与 SSH 连接
 
-正式站无法直连 DeepSeek 时，可以在可用的审查服务器运行 `scripts/moderation-relay.mjs`。它只接受已配置 Key 的 `/v1/responses` 请求，限定 `MODERATION_MODEL`（默认 `deepseek-flash`）和非流式响应；只连接 `https://api.deepseek.com/responses`，保留上游 HTTP 状态，自身不重试（重试由平台做）。请求最多 81 MiB、上游时限 15 分钟，客户端断开会取消上游请求。未记录 Key、请求正文或提供商错误消息。
+正式站无法直连审核接口时，可以在可用的审查服务器运行 `scripts/moderation-relay.mjs`。它只接受已配置 Key 的 `/v1/chat/completions` 请求，限定 `MODERATION_MODEL`（默认 `deepseek-v4.1-flash-1214`）和非流式响应；只连接 `https://api.modelarts-maas.com/openai/v1/chat/completions`，保留上游 HTTP 状态，自身不重试（重试由平台做）。请求最多 81 MiB、上游时限 15 分钟，客户端断开会取消上游请求。未记录 Key、请求正文或提供商错误消息。
 
-审查服务器用独立的 Node ≥ 22.13 运行环境与 systemd `arenaofbias-review-relay`，监听 `127.0.0.1:5280`。`/etc/arenaofbias-review.env` 为 root 持有的 0600 文件，配置 `MODERATION_API_KEY`（DeepSeek 密钥）、`MODERATION_MODEL=deepseek-flash`、`REVIEW_PORT=5280`。服务以无登录 shell 的 `arena-review` 用户运行。无需新增 npm 依赖、公开 HTTP 端口、域名或修改已有 Nginx / Xray。
+审查服务器用独立的 Node ≥ 22.13 运行环境与 systemd `arenaofbias-review-relay`，监听 `127.0.0.1:5280`。`/etc/arenaofbias-review.env` 为 root 持有的 0600 文件，配置 `MODERATION_API_KEY`（华为云 MaaS 密钥）、`MODERATION_MODEL=deepseek-v4.1-flash-1214`、`REVIEW_PORT=5280`。服务以无登录 shell 的 `arena-review` 用户运行。无需新增 npm 依赖、公开 HTTP 端口、域名或修改已有 Nginx / Xray。
 
 正式服务器通过 systemd `arenaofbias-moderation-tunnel` 维护 SSH 本地转发：
 
@@ -632,7 +640,7 @@ ssh -NT -i /root/.ssh/arenaofbias-review-154.36.185.169 \
 
 SSH 使用独立 Ed25519 身份并固定主机公钥；远端授权公钥限制为 `restrict,port-forwarding,permitopen="127.0.0.1:5280"`，用户无登录 shell。上述两项新服务设为开机启动、失败后恢复，既有 Xray、443 监听及全局 Node 均不改动。
 
-先在正式服务器请求 `http://127.0.0.1:5280/health`，再用隔离作品跑实际截图和内容审查模块、确认 DeepSeek 响应。成功后将现有 moderation.conf 的 `MODERATION_BASE_URL` 改为 `http://127.0.0.1:5280/v1`，保留审核/截图开关，密钥仍在 `server-secrets.env`；daemon-reload、重启正式服务，再核对运行进程设置和公网 bootstrap。loopback HTTP 由上述 SSH 通道加密跨机传输。
+先在正式服务器请求 `http://127.0.0.1:5280/health`，再用隔离作品跑实际截图和内容审查模块、确认模型响应。成功后将现有 moderation.conf 的 `MODERATION_BASE_URL` 改为 `http://127.0.0.1:5280/v1`，保留审核/截图开关，密钥仍在 `server-secrets.env`；daemon-reload、重启正式服务，再核对运行进程设置和公网 bootstrap。loopback HTTP 由上述 SSH 通道加密跨机传输。
 
 回滚该连接仅需恢复备份 moderation.conf 并重启平台，再停止专用 tunnel/relay；不涉及数据迁移，也不删除 Xray 或修改共享端口。当前部署、实际验证与备份位置以 HANDOFF 最新记录为准。
 

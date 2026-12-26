@@ -17,9 +17,9 @@ const PAGE = '<!doctype html><html><body><h1>作品正文</h1><p>正常页面文
 // The secret is base64url, so it can contain underscores. Take everything after aobd_<id>_.
 const tokenSecret = (token) => token.slice(token.indexOf('_', 5) + 1);
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=', 'base64');
-const reply = (decision = 'approved', reason = '内容正常') => ({ id: 'resp_test', model: 'gpt-6-luna', status: 'completed', service_tier: 'flex',
-  output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decision, reason, categories: [] }) }] }],
-  usage: { input_tokens: 100, output_tokens: 20 } });
+const reply = (decision = 'approved', reason = '内容正常') => ({ id: 'resp_test', model: 'deepseek-v4.1-flash-1214',
+  choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ decision, reason, categories: [] }) } }],
+  usage: { prompt_tokens: 100, completion_tokens: 20 } });
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, ms = 5000) {
   const end = Date.now() + ms;

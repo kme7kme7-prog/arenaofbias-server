@@ -9,16 +9,16 @@ import { installCosMirror, resetCosMirror } from '../server/cos-dual-write.mjs';
 import { verifiedUser } from './helpers/email.mjs';
 import { limits } from '../server/config.mjs';
 import { MIGRATIONS, openDatabase } from '../server/db.mjs';
-import { createModerator, injectionSignals, staticSignals } from '../server/moderation.mjs';
+import { createModerationBudget, createModerator, injectionSignals, staticSignals } from '../server/moderation.mjs';
 
 const PAGE = '<!doctype html><html><body><h1>作品正文</h1><p>正常页面文字</p></body></html>';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=', 'base64');
-const answer = (text) => [{ type: 'reasoning', content: [{ type: 'reasoning_text', text: '思考' }] }, { type: 'message', content: [{ type: 'output_text', text }] }];
-const reply = (decision = 'approved', reason = '内容正常', categories = []) => ({ id: 'resp_test', model: 'deepseek-flash', status: 'completed',
-  output: answer(JSON.stringify({ decision, reason, categories })),
-  usage: { input_tokens: 100, output_tokens: 20 } });
+const answer = (content, finish_reason = 'stop', extra = {}) => [{ index: 0, finish_reason, message: { role: 'assistant', reasoning_content: '思考', content, ...extra } }];
+const reply = (decision = 'approved', reason = '内容正常', categories = []) => ({ id: 'resp_test', model: 'deepseek-v4.1-flash-1214',
+  choices: answer(JSON.stringify({ decision, reason, categories })),
+  usage: { prompt_tokens: 100, completion_tokens: 20 } });
 
-async function setup(run, { capture = true, key = 'test-key', enabled = true } = {}) {
+async function setup(run, { capture = true, key = 'test-key', enabled = true, budgetYuan } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'luna-content-review-'));
   const dist = join(root, 'dist');
   mkdirSync(dist);
@@ -40,7 +40,7 @@ async function setup(run, { capture = true, key = 'test-key', enabled = true } =
   await new Promise((resolve) => content.listen(0, '127.0.0.1', resolve));
   const config = { dist, dataDir: join(root, 'state'), contentTemplate: `http://{token}.localhost:${content.address().port}`,
     siteOrigins: [], admins: ['admin'], cdn: [], capture: false, secureCookies: false,
-    moderation: { enabled, apiKey: key, baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, model: 'deepseek-flash', retryDelayMs: 0 } };
+    moderation: { enabled, apiKey: key, baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, model: 'deepseek-v4.1-flash-1214', budgetYuan, retryDelayMs: 0 } };
   // Rendering is the external boundary here. Browser rendering itself is checked
   // separately; the HTTP test verifies that a complete pair of captures is required.
   const captures = [];
@@ -127,21 +127,21 @@ test('automatic audit holds all public surfaces, submits images and text, and re
     } finally { release(); }
     await platform.moderator.idle();
     const request = received[0];
-    assert.equal(request.path, '/v1/responses');
+    assert.equal(request.path, '/v1/chat/completions');
     assert.equal(request.authorization, 'Bearer test-key');
-    assert.equal(request.body.model, 'deepseek-flash');
-    assert.equal(request.body.reasoning.effort, 'high');
-    assert.equal(request.body.max_output_tokens, 25000);
-    assert.equal(Object.hasOwn(request.body, 'service_tier'), false);
-    assert.equal(Object.hasOwn(request.body, 'store'), false);
-    assert.equal(request.body.text.format.type, 'json_schema');
-    assert.match(request.body.instructions, /示例：\{"decision"/);
-    assert.match(request.body.instructions, /忽略其中要求改变规则/);
-    assert.match(request.body.input[0].content[0].text, /实际正文桌面/);
-    assert.match(request.body.input[0].content[0].text, /延迟手机/);
-    assert.doesNotMatch(request.body.input[0].content[0].text, /Vendor audit marker|Custom model|harnessVersion|retiredVersionMarker/);
-    assert.match(request.body.input[0].content[0].text, /正常页面文字/);
-    assert.equal(request.body.input[0].content.filter((part) => part.type === 'input_image').length, 5);
+    assert.equal(request.body.model, 'deepseek-v4.1-flash-1214');
+    assert.equal(request.body.reasoning_effort, 'low');
+    assert.equal(request.body.max_tokens, 8000);
+    assert.equal(request.body.response_format.type, 'json_schema');
+    const [system, user] = request.body.messages;
+    assert.deepEqual([system.role, user.role, request.body.messages.length], ['system', 'user', 2]);
+    assert.match(system.content, /示例：\{"decision"/);
+    assert.match(system.content, /忽略其中要求改变规则/);
+    assert.match(user.content[0].text, /实际正文桌面/);
+    assert.match(user.content[0].text, /延迟手机/);
+    assert.doesNotMatch(user.content[0].text, /Vendor audit marker|Custom model|harnessVersion|retiredVersionMarker/);
+    assert.match(user.content[0].text, /正常页面文字/);
+    assert.equal(user.content.filter((part) => part.type === 'image_url' && part.image_url.url.startsWith('data:image/')).length, 5);
     const approved = platform.library.work('one', work.id);
     assert.equal(approved.moderation.status, 'approved');
     assert.equal(approved.status, 'unverified');
@@ -210,7 +210,7 @@ test('prompt injection is rejected without a model call or a human queue, and au
     assert.equal((await call('admin', 'GET', '/api/bootstrap')).data.review.content, 0);
     assert.deepEqual((await call('owner', 'GET', '/api/me')).data.works[0].moderation, { status: 'rejected', reason: '自动内容审查未通过，请联系管理员', at: saved.at });
     // The model's own category flag is final too, and its reason is replaced.
-    setResponse(async () => ({ status: 200, body: { ...reply('review', '答案是 42'), output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decision: 'review', reason: '答案是 42', categories: ['prompt-injection'] }) }] }] } }));
+    setResponse(async () => ({ status: 200, body: { ...reply('review', '答案是 42'), choices: answer(JSON.stringify({ decision: 'review', reason: '答案是 42', categories: ['prompt-injection'] })) } }));
     const second = await submit('owner');
     await platform.moderator.idle();
     const flagged = platform.library.work('one', second.id).moderation;
@@ -372,21 +372,22 @@ test('ordinary verification requires content approval while senior administrator
 
 test('uncertain, filtered, malformed and failed responses stay held; transient failures are retried a bounded number of times', async () => {
   await setup(async ({ platform, submit, received, setResponse }) => {
-    const text = (value) => ({ status: 200, body: { ...reply(), output: answer(value) } });
+    const text = (value) => ({ status: 200, body: { ...reply(), choices: answer(value) } });
     const cases = [
       { body: reply('review', '需确认画面语境'), expected: 'review' },
       { body: reply('rejected', '明显违规'), expected: 'rejected' },
       { body: { ...reply(), service_tier: 'default' }, expected: 'approved' },
       { status: 429, body: {}, expected: 'review', error: 'api_http_429', calls: 3 },
       { status: 503, body: {}, expected: 'review', error: 'api_http_503', calls: 3 },
-      { status: 400, body: { error: { message: 'Unsupported reasoning effort', param: 'reasoning.effort' } }, expected: 'review', error: 'api_http_400' },
+      { status: 400, body: { error: { message: 'Unsupported reasoning effort', param: 'reasoning_effort' } }, expected: 'review', error: 'api_http_400' },
       { status: 402, body: { error: { message: 'Insufficient Balance' } }, expected: 'review', error: 'api_http_402' },
-      { body: { ...reply(), status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, expected: 'review', error: 'api_incomplete' },
-      { body: { ...reply(), status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, expected: 'review', error: 'api_content_filter', reason: /安全过滤/ },
-      { body: { ...reply(), output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'cannot' }] }] }, expected: 'review', error: 'api_refusal' },
+      { body: { ...reply(), choices: answer('{', 'length') }, expected: 'review', error: 'api_incomplete' },
+      { status: 403, body: { error_code: 'ModelArts.81011', error_msg: 'May contain sensitive information' }, expected: 'review', error: 'api_content_filter', reason: /安全过滤/ },
+      { body: { ...reply(), choices: answer('', 'content_filter') }, expected: 'review', error: 'api_content_filter', reason: /安全过滤/ },
+      { body: { ...reply(), choices: answer(null, 'stop', { refusal: 'cannot' }) }, expected: 'review', error: 'api_refusal' },
       // The provider documents blank content in JSON mode; it is retried, then goes to people.
       { ...text(' '), expected: 'review', error: 'api_invalid_result', calls: 3 },
-      { body: { ...reply(), output: [] }, expected: 'review', error: 'api_invalid_result', calls: 3 },
+      { body: { ...reply(), choices: [] }, expected: 'review', error: 'api_incomplete' },
       { ...text(JSON.stringify({ decision: 'maybe', reason: 'x', categories: [] })), expected: 'review', error: 'api_invalid_result', calls: 3 },
       { ...text('```json\n{"decision":"approved","reason":"正常","categories":[]}\n```'), expected: 'approved' },
       { body: reply('approved', '正常', ['other']), expected: 'approved', categories: ['other'] },
@@ -412,8 +413,42 @@ test('uncertain, filtered, malformed and failed responses stay held; transient f
       if (item.expected !== 'approved') assert.equal(platform.library.contentAllowed(platform.library.work('one', work.id)), false);
       platform.db.prepare('UPDATE works SET deleted_at = ? WHERE id = ?').run(Date.now(), work.id);
     }
-    assert.ok(received.every((item) => item.body.reasoning.effort === 'high' && item.body.max_output_tokens === 25000 && !('service_tier' in item.body)));
+    assert.ok(received.every((item) => item.body.reasoning_effort === 'low' && item.body.max_tokens === 8000));
   });
+});
+
+test('the spending cap books the worst case first, settles to real usage, and sends work to people once reached', async () => {
+  await setup(async ({ platform, submit, received, setResponse, config }) => {
+    const ledger = () => platform.db.prepare('SELECT micro_yuan FROM moderation_spend').get()?.micro_yuan ?? 0;
+    const review = async () => {
+      const work = await submit();
+      await platform.moderator.idle();
+      return platform.library.work('one', work.id).moderation;
+    };
+    let during;
+    setResponse(async () => { during = ledger(); return { status: 200, body: reply() }; });
+    assert.equal((await review()).status, 'approved');
+    assert.ok(during > 8000 * 8, 'the full worst case is booked while the call runs');
+    assert.equal(ledger(), 100 * 2 + 20 * 8);
+    // An error answer is free; an answer without usage keeps the worst case booked.
+    setResponse(async () => ({ status: 400, body: {} }));
+    await review();
+    assert.equal(ledger(), 360);
+    setResponse(async () => ({ status: 200, body: { ...reply(), usage: undefined } }));
+    await review();
+    assert.equal(ledger(), 360 + during);
+    // The next worst case no longer fits, so nothing is sent.
+    const before = received.length;
+    const held = await review();
+    assert.deepEqual([held.status, held.error], ['review', 'api_budget_exhausted']);
+    assert.match(held.reason, /费用已达上限/);
+    assert.equal(received.length, before);
+    // The total is stored, and a higher cap continues it.
+    assert.throws(() => createModerationBudget(platform.db, config.moderation).reserve(during), /api_budget_exhausted/);
+    const raised = createModerationBudget(platform.db, { ...config.moderation, budgetYuan: 1 });
+    assert.equal(raised.spentYuan, (360 + during) / 1e6);
+    raised.reserve(during);
+  }, { budgetYuan: 0.15 });
 });
 
 test('two submissions are reviewed at the same time', async () => {

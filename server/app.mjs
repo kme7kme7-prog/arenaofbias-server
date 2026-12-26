@@ -15,7 +15,7 @@ import { avatarOf, createAuth } from './auth.mjs';
 import { createEmailAuth } from './auth-email.mjs';
 import { createLoginSecurity } from './login-security.mjs';
 import { createCapturer } from './capture.mjs';
-import { createModerator } from './moderation.mjs';
+import { createModerationBudget, createModerator } from './moderation.mjs';
 import { createCatalog } from './catalog.mjs';
 import { createActivityRevision, createCatalogResponse, createCatalogRevision, createMetricsRevision, createSharedJson, createSolveStatusRevision } from './catalog-response.mjs';
 import { createSharedRead } from './shared-read.mjs';
@@ -171,7 +171,8 @@ export function createPlatform({ config, limits, captureFactory = createCapturer
   const featured = createFeatured({ db, catalog, library, arena });
   const comments = createComments(db, library);
   const capturer = captureFactory({ config, library });
-  const moderator = createModerator({ config, library, capturer, onChange: () => arena.invalidate(), routing: moderationMode });
+  const moderator = createModerator({ config, library, capturer, onChange: () => arena.invalidate(), routing: moderationMode,
+    budget: createModerationBudget(db, config.moderation) });
   const covers = createCoverStore({ db, library });
   const previews = createPreviewStore({ db, library });
   const captureStore = createCaptureStore({ db, library });

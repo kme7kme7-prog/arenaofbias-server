@@ -7,9 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const MAX_BODY = 81 * 1024 * 1024;
 const TIMEOUT = 15 * 60e3;
-const UPSTREAM = 'https://api.deepseek.com/responses';
+const UPSTREAM = 'https://api.modelarts-maas.com/openai/v1/chat/completions';
 
-export function createModerationRelay({ apiKey, model = 'deepseek-flash', request = httpsRequest }) {
+export function createModerationRelay({ apiKey, model = 'deepseek-v4.1-flash-1214', request = httpsRequest }) {
   if (!apiKey) throw new Error('MODERATION_API_KEY is required');
   return createServer(async (req, res) => {
     const reply = (status, data) => {
@@ -17,7 +17,7 @@ export function createModerationRelay({ apiKey, model = 'deepseek-flash', reques
       res.end(JSON.stringify(data));
     };
     if (req.method === 'GET' && req.url === '/health') return reply(200, { ok: true, model });
-    if (req.method !== 'POST' || req.url !== '/v1/responses') return reply(404, { error: { code: 'not_found' } });
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return reply(404, { error: { code: 'not_found' } });
     if (req.headers.authorization !== `Bearer ${apiKey}`) return reply(401, { error: { code: 'unauthorized' } });
     try {
       let size = 0;

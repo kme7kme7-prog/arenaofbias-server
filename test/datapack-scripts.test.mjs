@@ -48,11 +48,23 @@ test('failed backup generation preserves the previous staging snapshot', () => {
     for (const path of [repo, data, staging, bin]) mkdirSync(path);
     const snapshot = join(staging, 'platform.db');
     writeFileSync(snapshot, 'previous-snapshot');
-    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 1\n');
-    chmodSync(join(bin, 'git'), 0o755);
+    // Keep the expected failure local, including its lock file and syslog notification.
+    writeFileSync(join(bin, 'logger'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(bin, 'logger'), 0o755);
     const result = run('scripts/archive-backup.sh', bin, { ARCHIVE_REPO_DIR: slash(repo),
+      ARCHIVE_STATE_DIR: slash(join(root, 'state')), RESTIC_PASSWORD_FILE: slash(join(root, 'no-password')),
       ARCHIVE_DATA_DIR: slash(data), ARCHIVE_STAGING_DIR: slash(staging), ARCHIVE_DIST_DIR: slash(join(root, 'missing')) });
     assert.notEqual(result.status, 0);
+    if (process.platform === 'linux') assert.match(result.stderr, /FileNotFoundError.*missing/);
     assert.equal(readFileSync(snapshot, 'utf8'), 'previous-snapshot');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('daily archive includes pack contents and retries encrypted additions without overwriting history', () => {
+  const script = resolve('test/archive_job_test.py');
+  const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-B', script], {
+    encoding: 'utf8', timeout: 120_000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

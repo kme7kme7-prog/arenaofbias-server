@@ -253,6 +253,11 @@ test('admin review preserves stored moderation details and counts while author r
       const visible = { status: stored.status, at: stored.at };
       if (stored.status === 'rejected') visible.reason = stored.source === 'human' ? stored.reason : '自动内容审查未通过，请联系管理员';
       assert.deepEqual((await call('owner', 'GET', '/api/me')).data.works[0].moderation, visible);
+      if (stored.status === 'rejected') {
+        const edit = await call('owner', 'PATCH', `/api/works/one/${work.id}`, { summary: 'Change after rejection' });
+        assert.equal(edit.status, 409);
+        assert.deepEqual(platform.library.work('one', work.id).moderation, stored);
+      }
     }
     for (const actor of ['owner', 'visitor', null]) {
       assert.equal((await call(actor, 'GET', '/api/bootstrap')).data.review, null);
@@ -460,6 +465,14 @@ test('stale results cannot replace human review or edits, and a new worker resum
     await platform.moderator.idle();
     assert.equal(platform.library.work('one', work.id).moderation.source, 'human');
     assert.equal(platform.library.work('one', work.id).moderation.status, 'rejected');
+    const refused = await call('owner', 'PATCH', `/api/works/one/${work.id}`, { vendor: 'Edited vendor' });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data.code, 'content_rejected');
+    const admin = platform.db.prepare("SELECT id, name, role FROM users WHERE name = 'admin'").get();
+    const rejected = platform.library.moderationState(admin, 'one', work.id);
+    assert.equal(rejected.moderation.reason, '人工拒绝');
+    assert.equal(platform.library.work('one', work.id).vendor, 'Original vendor');
+    platform.library.handoffModeration(admin, 'one', work.id, { version: rejected.version, reason: '请重新复核' }, 'reopen');
     const stale = platform.library.work('one', work.id);
     const owner = platform.db.prepare("SELECT id, name FROM users WHERE name = 'owner'").get();
     const edited = platform.library.setMeta(owner, 'one', work.id, { vendor: 'Edited vendor' }, { author: true });

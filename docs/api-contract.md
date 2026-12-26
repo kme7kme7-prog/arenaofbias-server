@@ -424,7 +424,9 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 
 新题目示例使用 `task=__new__`。此保留值支持 POST 上传与 GET 恢复草稿，支持 `static` / `vite` / `text`；不能作为真实题目公开或经 `POST /api/works` 提交，后者返回 `400`。须连同题目通过 `POST /api/questions` 提交。
 
-**`POST /api/drafts?task=<题目id>&name=<文件名>&template=<static|vite|text>`**
+**`POST /api/drafts?task=<题目id>&name=<文件名>&template=<static|vite|text|audio|pdf>`**
+
+公开 `/api/catalog` 和 `/api/bootstrap` 对 PDF 题保留旧版 `templates: ["static"]`，另发 `uploadTemplate: "pdf"`。新版投稿表单优先采用此提示，提交单个未加密的 PDF 文件并指定 `template=pdf`。引导试运行版仍使用原有的 PDF 模板。后端复核题目的实际格式。
 
 `template` 可选，必须为该题目允许的格式；省略时从上传内容推断。数据包题目没有非空 `templates` 时，文学推断为 `["text"]`，其余为 `["static","vite"]`。Vite 项目必须含已构建的 `dist/index.html` 或其它识别的构建入口，存在源 `index.html` 时仍优先伺服构建目录；服务端不运行上传项目的构建脚本。
 
@@ -517,6 +519,8 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 错误：`401`；`404 试加载已过期`；`400`（未确认 / 缺 Harness 与 tool / 模型不存在或缺失 / 来源字段无效 / 封面无效）；`413 封面图片不能超过 3 MB`；等待核验满额时 `429`，文案为 `你已有 N 件作品在等待核验（上限 M 件），核验完成或删除作品后名额会释放`，N 与 bootstrap 的 `me.pending` 相同，M 为 `me.pendingLimit`。
 
 **`PATCH /api/works/:task/:id`** —— 作者修改投稿信息
+
+作者不能编辑 `moderation.status = rejected` 的作品，即使核验状态仍是 `unverified`。返回 `409 content_rejected`，不写入修改、不重新排队。管理员重开人工复核的流程不变。
 
 **认证**：登录，作者本人；管理员调用时等同 `/api/admin/works/:task/:id/meta`。**限流**：write 桶。请求体可含 `title`、`summary`、`note`、`modelId` / `modelName` / `vendor`、`effort`、`promptVariant`、Harness 与服务商字段及生成信息五个字段，未出现的保持原值，规则同 `POST /api/works`。作者只能在 `status` 为 `unverified` 时修改，已核验或存疑返回 `409`；多版本题目不能清空 `promptVariant`，也不能清空 Harness。作者修改送审声明且开启内容审查时重新置为 `pending` 并排队；管理员通过此接口修改等同管理员 meta，保持现有 `moderation`。成功 `200`：`{ "work": <作者作品视图> }`，写 `meta` audit。错误：`401` / `403 只能修改自己上传的作品` / `404` / `409` / `400`（没有可修改的内容或字段无效）/ `429`。
 
@@ -685,6 +689,8 @@ Show1 兼容字段额外包含 `username` 和 `email`（未绑定为 `null`）�
 
 ### 3.8 `POST /api/arena/matches` —— 创建盲投对战
 
+当双方使用同一个非空提示词版本时，响应增加 `promptVariant`，取值是本题 `promptVariants` 里的版本 ID。未标版本的作品省略该字段。此字段只用于展示题面，不参与计分。
+
 **认证**：可选会话。访客首次创建前须通过 Turnstile，后续每五票续验；访客与未绑邮箱账号的正式票均进入大众榜。**限流**：matches 桶（60 次/分钟）。
 
 对局有效期 3 小时。服务启动及每分钟清理过期、没有正式票引用且未决定或未绑定登录用户的记录；登录用户已决定的对局（含跳过与不计票揭晓）及正式票引用的对局保留为历史，令牌仍按原有效期失效。匿名无票对局全站最多 10000 条，容量已满返回 `429 anonymous-capacity` 与 `Retry-After: 60`。猜模型练习局只存内存，已有 5000 局容量上限，另加 3 小时有效期，过期返回 `404 game-expired`。
@@ -791,7 +797,7 @@ v3 综合和三张配置内分类（建模、静态网页、文学）按相同 b
 
 - 评分算法：Bradley–Terry 模型（平局各计半胜，弱先验 N(0,1)），映射到 Elo 刻度——均值 1000，400 分对应十倍胜率差；`interval` 为 95% 不确定区间半宽。与顺序无关。
 - `provisional`：对局数 < `provisionalGames`（30）者为暂定。
-- `minimumGames: 21`：公开 rows 每个模型或配置在当前范围有效比较至少21场才显示；20场不显示，unranked 固定为空。混合条目 `x:claude opus 5.5 + 9 个 deepseek v4.1 flash 1017 子智能体` 不展示（含其配置）；未显示条目的有效票仍参与 BT 拟合与 totals，不改变盲评抽样。过滤后 rows 和 standings 名次连续。
+- `minimumGames` 是每个模型或配置在本榜范围内的最低有效比较场次。常规 v2 大众榜指定 `task` 时为 10，综合、分类、领域、精选及试验榜（v3、weighted-trial）保持 21。`totals.votes` 统计全范围的有效比较，`totals.entries` 统计参与这些比较的不同条目，均在上榜过滤前计算。混合条目 `x:claude opus 5.5 + 9 个 deepseek v4.1 flash 1017 子智能体` 不展示（含其配置）；未显示条目的有效票仍参与 BT 拟合与 totals，不改变盲评抽样。过滤后 rows 和 standings 名次连续。
 - `unranked`：固定为空；没有比较数据的条目不出现在公开榜单。
 - 内部实时榜在新票后失效；公开榜新票保持600秒快照。作品状态/归属、数据包、精选配置变更立即失效。
 

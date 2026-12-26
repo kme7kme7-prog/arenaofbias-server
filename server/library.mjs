@@ -1242,6 +1242,9 @@ export function createLibrary({ db, catalog, config, limits, legacyRounds = new 
       const admin = !author;
       if (admin && !asStaff) requireStaff(actor, work, false);
       if (!admin && work.ownerId !== actor.id) fail(403, '只能修改自己上传的作品');
+      if (!admin && work.moderation?.status === 'rejected') {
+        fail(409, '内容审核未通过，不能修改作品信息。请删除后修改并重新上传。', 'content_rejected');
+      }
       if (!admin && work.status !== 'unverified') fail(409, '作品已核验，信息不能再修改；如有错误请删除后重新上传');
       if (!plainObject(body) || !Object.keys(body).length ||
         Object.keys(body).some((key) => !['title', 'summary', 'note', 'modelName', 'modelId', 'vendor', 'effort', 'promptVariant', 'task',

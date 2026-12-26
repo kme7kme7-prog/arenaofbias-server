@@ -225,13 +225,50 @@ test('PDF question lifecycle, public catalog fallback, subcategory toggle, inbox
   // 2. Public catalog reports templates: ['static'] for PDF question; guided catalog reports ['pdf'] + subcategory 'PDF'
   const pubCat = await call('/api/catalog');
   assert.equal(pubCat.status, 200);
-  assert.deepEqual(pubCat.data.questions.find((q) => q.id === qId).templates, ['static']);
+  const publicQuestion = pubCat.data.questions.find((q) => q.id === qId);
+  assert.deepEqual(publicQuestion.templates, ['static']);
+  assert.equal(publicQuestion.uploadTemplate, 'pdf');
+  assert.equal(publicQuestion.subcategory, undefined);
+  assert.equal(publicQuestion.acceptsUploads, true);
+  const bootstrap = await call('/api/bootstrap');
+  assert.equal(bootstrap.data.questions.find((q) => q.id === qId).uploadTemplate, 'pdf');
+  const upload = `/api/drafts?task=${qId}&template=${publicQuestion.uploadTemplate}`;
+  const invalid = await call(upload + '&name=page.html', {
+    who: 'member', method: 'POST', rawBody: Buffer.from('<!doctype html><h1>HTML</h1>'),
+  });
+  assert.equal(invalid.status, 400);
+  const valid = await call(upload + '&name=report.pdf', { who: 'member', method: 'POST', rawBody: pdfBytes });
+  assert.equal(valid.status, 200, JSON.stringify(valid.data));
+  assert.equal(valid.data.draft.checks.find(c => c.id === 'format').template, 'pdf');
+  const submitted = await call('/api/works', {
+    who: 'member', method: 'POST', body: {
+      draftId: valid.data.draft.id, confirmed: true, modelId: 'm1', effort: 'High',
+      providerId: 'official', harnessOther: 'CLI', generationMode: 'single-turn', humanIntervention: 'none',
+    },
+  });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  assert.equal(submitted.data.work.task, qId);
+  assert.equal(pubCat.data.questions.find(q => q.id === 'pack-web').uploadTemplate, undefined);
 
   const guidedCat = await call('/api/catalog?guided=1');
   assert.equal(guidedCat.status, 200);
   const guidedQ = guidedCat.data.questions.find((q) => q.id === qId);
   assert.equal(guidedQ.subcategory, 'PDF');
   assert.deepEqual(guidedQ.templates, ['pdf']);
+  assert.equal(guidedQ.uploadTemplate, undefined);
+
+  // Changing a packaged task only updates task_subcategories. Both cached public reads must follow.
+  for (const subcategory of ['PDF', '网页']) {
+    const change = await call('/api/admin/tasks/pack-web/subcategory', {
+      who: 'admin', method: 'PUT', body: { subcategory },
+    });
+    assert.equal(change.status, 200);
+    for (const path of ['/api/catalog', '/api/bootstrap']) {
+      const task = (await call(path)).data.questions.find(q => q.id === 'pack-web');
+      assert.equal(task.uploadTemplate, subcategory === 'PDF' ? 'pdf' : undefined);
+      assert.equal(task.subcategory, undefined);
+    }
+  }
 
   // 3. Switching subcategory on a question WITH works fails 409; on empty DB question syncs templates
   const switchWithWork = await call(`/api/admin/tasks/${qId}/subcategory`, {

@@ -57,16 +57,17 @@ const omitTime = (value) => JSON.parse(JSON.stringify(value), (key, v) =>
 const cases = [{ by: 'model' }, { by: 'config' }, { by: 'model', category: 'design' },
   { by: 'config', task: CURATED_BOARDS.frontend.taskIds[0] }, { by: 'model', audience: 'curated' }];
 
-test('v2 matches frozen baseline field for field and v3 caches stay separate', async () => {
+test('v2 matches the frozen baseline except for the single-task minimum and v3 caches stay separate', async () => {
   const f = fixture();
   try {
     f.vote('ah', 'b', 35); f.vote('al', 'c', 24); f.vote('dh', 'b', 22, 'not-selected');
     const baseline = JSON.parse(readFileSync(new URL('./fixtures/leaderboard-v2.json', import.meta.url)));
     for (let i = 0; i < cases.length; i++) {
+      const expected = cases[i].task ? { ...baseline[i], minimumGames: 10 } : baseline[i];
       const before = await f.arena.leaderboardSnapshot(cases[i]);
-      assert.deepEqual(omitTime(before), baseline[i]);
+      assert.deepEqual(omitTime(before), expected);
       const next = await f.arena.leaderboardSnapshot({ ...cases[i], scoring: 3 });
-      assert.deepEqual(omitTime(await f.arena.leaderboardSnapshot(cases[i])), baseline[i]);
+      assert.deepEqual(omitTime(await f.arena.leaderboardSnapshot(cases[i])), expected);
       if (cases[i].audience === 'curated') assert.deepEqual(omitTime(next), baseline[i]);
       else {
         assert.equal(next.scoring.version, 3);
@@ -74,6 +75,32 @@ test('v2 matches frozen baseline field for field and v3 caches stay separate', a
         assert.ok(next.watch.length + next.rows.length + next.partial.length > 0);
         assert.deepEqual(next, await f.arena.leaderboardSnapshot({ ...cases[i], scoring: 3 }));
       }
+    }
+  } finally { f.close(); }
+});
+
+test('9 games stay hidden, 10 count on a single question only, and 30 end provisional status', async () => {
+  const f = fixture();
+  try {
+    f.vote('ah', 'b', 9);
+    f.vote('c', 'b', 10);
+    f.vote('dh', 'b', 11);
+    for (const by of ['config', 'model']) {
+      const task = f.selected;
+      const single = await f.arena.leaderboardSnapshot({ task, by });
+      assert.equal(single.minimumGames, 10);
+      assert.equal(single.totals.votes, 30);
+      assert.equal(single.totals.entries, 4);
+      assert.deepEqual(single.rows.map(r => [r.games, r.provisional]).sort((a, b) => a[0] - b[0]),
+        [[10, true], [11, true], [30, false]]);
+      for (const scope of [{}, { category: 'design' }, { domain: 'demo' }, { audience: 'curated' }, { task, weightedTrial: true }]) {
+        const board = await f.arena.leaderboardSnapshot({ by, ...scope });
+        assert.equal(board.minimumGames, 21);
+        assert.deepEqual(board.rows.map(r => r.games), [30]);
+      }
+      const next = await f.arena.leaderboardSnapshot({ task, by, scoring: 3 });
+      assert.equal(next.minimumGames, 21);
+      assert.equal(next.scoring.minimumGames, 21);
     }
   } finally { f.close(); }
 });
